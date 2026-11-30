@@ -22,7 +22,7 @@ git push origin vX.Y.Z
 | Файл | Что это |
 |---|---|
 | `openswitch.exe` | сама программа |
-| `OpenSwitch-vX.Y.Z-windows-x64.zip` | portable-архив (exe, LICENSE, README) |
+| `OpenSwitch-vX.Y.Z-windows-x64.zip` | portable-архив (exe, LICENSE, README, LEXICON-LICENSES) |
 | `OpenSwitch-X.Y.Z-setup.exe` | установщик (Inno Setup, `installer/openswitch.iss`) |
 | `SHA256SUMS.txt` | контрольные суммы трёх файлов выше |
 | `winget-manifests.zip` | манифесты для winget (см. ниже) |
