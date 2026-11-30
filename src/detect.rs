@@ -55,6 +55,11 @@ impl LangModel {
         m
     }
 
+    /// The language of this model.
+    pub fn language(&self) -> Model {
+        self.model
+    }
+
     /// The dictionary, most frequent first.
     pub fn words(&self) -> Vec<&'static str> {
         let mut v: Vec<(&'static str, u32)> = self.ranks.iter().map(|(w, r)| (*w, *r)).collect();

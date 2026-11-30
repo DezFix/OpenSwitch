@@ -574,7 +574,7 @@ impl SettingsApp {
         p.begin(Section::Spelling);
         let (label, hint) = (
             t("Module «Spelling»"),
-            t("Fixes typos with the built-in dictionaries: «првиет» becomes «привет». Only when it is at least 85 % sure; words of 5+ letters."),
+            t("Fixes typos and common mistakes with built-in dictionaries of every word form: «првиет» becomes «привет», «вообщем» becomes «в общем». Words of the dictionary, names and slang are left alone; only when it is at least 85 % sure."),
         );
         if p.row(ui, &[label, hint, "typo"]) {
             module_row(ui, label, hint, &mut self.s.module_spelling);

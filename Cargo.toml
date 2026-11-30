@@ -50,6 +50,7 @@ strip = true
 
 [dependencies]
 log = { version = "0.4", features = ["std"] }
+fst = { version = "0.4", default-features = false }
 
 [build-dependencies]
 embed-resource = "3.0.12"

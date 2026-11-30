@@ -11,6 +11,29 @@ use openswitch::engine::{spell_other_layout, OTHER_LAYOUT_GAIN};
 use openswitch::layout::{en_ru_ua, KeyMap, KeyStroke, Lang, Language, Layouts};
 use openswitch::spelling::{correct, MIN_LEN};
 
+/// Real-life mistakes (`lang typo fix`) and correct words missing from the dictionaries
+/// (`lang word -`), see examples/real_spelling.txt.
+fn real_cases() -> Vec<(Language, &'static str, Option<&'static str>)> {
+    include_str!("real_spelling.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let (lang, rest) = l.split_once(' ').unwrap();
+            let (typo, fix) = rest.split_once(' ').unwrap();
+            (language(lang), typo, (fix != "-" && fix != typo).then_some(fix))
+        })
+        .collect()
+}
+
+fn language(code: &str) -> Language {
+    match code {
+        "en" => Language::En,
+        "ru" => Language::Ru,
+        _ => Language::Uk,
+    }
+}
+
 /// Metric name, limit, true if bigger is better.
 const LIMITS: &[(&str, f64, bool)] = &[
     ("EN+RU: EN words switched (false)", 0.20, false),
@@ -19,12 +42,15 @@ const LIMITS: &[(&str, f64, bool)] = &[
     ("EN+RU: RU in EN layout detected", 97.5, true),
     ("EN+RU+UA: UK words switched (false)", 0.15, false),
     ("EN+RU+UA: UK in EN layout detected", 97.5, true),
-    ("spelling: EN typos fixed", 68.0, true),
-    ("spelling: RU typos fixed", 71.5, true),
+    ("spelling: EN typos fixed", 70.0, true),
+    ("spelling: RU typos fixed", 72.5, true),
     ("spelling: UK typos fixed", 74.0, true),
     ("spelling: typos fixed wrong", 0.10, false),
-    ("spelling: rare words spoiled", 2.2, false),
-    ("wrong layout + typo: fixed", 66.5, true),
+    ("spelling: real mistakes fixed", 82.0, true),
+    ("spelling: real mistakes fixed wrong", 0.7, false),
+    ("spelling: names and slang spoiled", 1.5, false),
+    ("spelling: rare unknown words changed", 3.3, false),
+    ("wrong layout + typo: fixed", 68.0, true),
     ("wrong layout + typo: own-layout typos moved", 0.05, false),
 ];
 
@@ -140,17 +166,40 @@ fn main() {
         got.push((name, pct(ok, list.len())));
     }
     got.push(("spelling: typos fixed wrong", pct(wrong, total)));
-    let small = Detector::limited(30_000);
-    let (mut spoiled, mut n) = (0, 0);
-    for (lang, layout) in [(Language::En, en), (Language::Ru, ru), (Language::Uk, uk)] {
-        for w in words(&d3, lang, 30_000, 4000, MIN_LEN) {
-            n += 1;
-            if correct(small.model(lang), Some(maps.map(layout)), w).is_some() {
-                spoiled += 1;
+    let layout_of = |l: Language| match l {
+        Language::En => en,
+        Language::Ru => ru,
+        Language::Uk => uk,
+    };
+    let (mut n, mut ok, mut wrong, mut keep, mut spoiled) = (0, 0, 0, 0, 0);
+    for (lang, typo, fix) in real_cases() {
+        let got = correct(d3.model(lang), Some(maps.map(layout_of(lang))), typo);
+        match fix {
+            Some(f) => {
+                n += 1;
+                match got.as_deref() {
+                    Some(g) if g == f => ok += 1,
+                    Some(_) => wrong += 1,
+                    None => {}
+                }
+            }
+            None => {
+                keep += 1;
+                spoiled += got.is_some() as usize;
             }
         }
     }
-    got.push(("spelling: rare words spoiled", pct(spoiled, n)));
+    got.push(("spelling: real mistakes fixed", pct(ok, n)));
+    got.push(("spelling: real mistakes fixed wrong", pct(wrong, n)));
+    got.push(("spelling: names and slang spoiled", pct(spoiled, keep)));
+    let (mut changed, mut n) = (0, 0);
+    for line in include_str!("rare_words.txt").lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+        let (code, w) = line.split_once(' ').unwrap();
+        let lang = language(code);
+        n += 1;
+        changed += correct(d3.model(lang), Some(maps.map(layout_of(lang))), w).is_some() as usize;
+    }
+    got.push(("spelling: rare unknown words changed", pct(changed, n)));
 
     // A typo and the wrong layout at once (EN+RU).
     let (mut fixed, mut n) = (0, 0);

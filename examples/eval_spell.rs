@@ -4,9 +4,9 @@
 //! 1. Typos: frequent words (5+ letters) with one typical typo each — two letters swapped,
 //!    a neighbouring key, a letter missed, a letter doubled. How many come back right, how many
 //!    are "fixed" to another word, how many are left alone.
-//! 2. Rare but correct words: words ranked 30 000..60 000 checked against a dictionary of the
-//!    30 000 most frequent only — as if they were missing from the dictionary. Every "fix" here
-//!    would spoil a correct word.
+//!
+//! Correct words missing from the dictionaries are checked by `eval_rare.rs`, real-life
+//! mistakes by `eval_real.rs`.
 use openswitch::detect::LangModel;
 use openswitch::layout::{ukrainian_map, KeyMap, Lang, Language};
 use openswitch::spelling::{correct_with, Tuning, MIN_LEN};
@@ -85,30 +85,6 @@ fn typos(name: &str, model: &LangModel, map: &KeyMap, tu: &Tuning) -> f64 {
     total
 }
 
-fn rare(name: &str, full: &LangModel, small: &LangModel, map: &KeyMap, tu: &Tuning) -> f64 {
-    let words: Vec<&str> = full
-        .words()
-        .into_iter()
-        .skip(30_000)
-        .filter(|w| w.chars().count() >= MIN_LEN && w.chars().all(char::is_alphabetic))
-        .collect();
-    let mut spoiled = Vec::new();
-    for w in &words {
-        if let Some(f) = correct_with(small, Some(map), w, tu) {
-            spoiled.push(format!("{w}->{f}"));
-        }
-    }
-    let rate = spoiled.len() as f64 * 100.0 / words.len() as f64;
-    if std::env::var("VERBOSE").is_ok() {
-        println!(
-            "{name} rare correct words: n={} spoiled={rate:.2}%  {}",
-            words.len(),
-            spoiled.iter().take(12).cloned().collect::<Vec<_>>().join(" ")
-        );
-    }
-    rate
-}
-
 fn main() {
     let en = KeyMap::builtin(Lang::En);
     let ru = KeyMap::builtin(Lang::Ru);
@@ -116,16 +92,12 @@ fn main() {
     let d = Tuning::default();
     let mut variants = vec![("default", d)];
     if std::env::var("SWEEP").is_ok() {
-        for min_confidence in [0.8, 0.9] {
-            variants.push(("", Tuning { min_confidence, ..d }));
-        }
+        variants.push(("gain", Tuning { min_gain: -100.0, ..d }));
+        variants.push(("end0", Tuning { ending: 0, ..d }));
+        variants.push(("60k", Tuning { max_rank: 60_000, ..d }));
+        variants.push(("all", Tuning { min_gain: -100.0, ending: 0, max_rank: 60_000, ..d }));
     }
     let (men, mru, muk) = (LangModel::new(Language::En), LangModel::new(Language::Ru), LangModel::new(Language::Uk));
-    let (sen, sru, suk) = (
-        LangModel::limited(Language::En, 30_000),
-        LangModel::limited(Language::Ru, 30_000),
-        LangModel::limited(Language::Uk, 30_000),
-    );
     for (name, tu) in variants {
         println!("{name} {tu:?}");
         print!("  EN");
@@ -134,10 +106,6 @@ fn main() {
         let b = typos("RU", &mru, &ru, &tu);
         print!("\n  UK");
         let c = typos("UK", &muk, &ua, &tu);
-        let (x, y, z) =
-            (rare("EN", &men, &sen, &en, &tu), rare("RU", &mru, &sru, &ru, &tu), rare("UK", &muk, &suk, &ua, &tu));
-        println!(
-            "\n  => typos fixed avg EN {a:.1} RU {b:.1} UK {c:.1} | rare spoiled EN {x:.2}% RU {y:.2}% UK {z:.2}%"
-        );
+        println!("\n  => typos fixed avg EN {a:.1} RU {b:.1} UK {c:.1}");
     }
 }
