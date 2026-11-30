@@ -28,6 +28,8 @@ pub const WM_SUSPEND: u32 = WM_APP + 7;
 pub const WM_QUIT_APP: u32 = WM_APP + 9;
 /// Message asking the tray app to forget the recent fixes.
 pub const WM_HISTORY_CLEAR: u32 = WM_APP + 11;
+/// Message asking the tray app to forget the learned own words ("learn my words").
+pub const WM_WORDS_CLEAR: u32 = WM_APP + 14;
 /// Marker in dwExtraInfo of every event we inject.
 pub const OUR_MARK: usize = 0x0F_E7_C0_DE;
 
@@ -53,6 +55,70 @@ pub fn exceptions_path() -> PathBuf {
 }
 pub fn always_path() -> PathBuf {
     data_dir().join("always.txt")
+}
+/// The user's own words (spelling module), encrypted for the Windows account.
+pub fn words_path() -> PathBuf {
+    data_dir().join("words.dat")
+}
+
+// ---------------------------------------------------------------- own words (DPAPI)
+
+/// Extra secret mixed into the encryption, so other programs that use DPAPI for the same
+/// account do not open the file by accident.
+const WORDS_ENTROPY: &[u8] = b"OpenSwitch own words v1";
+
+fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Security::Cryptography::*;
+    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
+    let entropy = CRYPT_INTEGER_BLOB { cbData: WORDS_ENTROPY.len() as u32, pbData: WORDS_ENTROPY.as_ptr() as *mut u8 };
+    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+    let ok = unsafe {
+        if protect {
+            CryptProtectData(&input, null(), &entropy, null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        } else {
+            CryptUnprotectData(&input, null_mut(), &entropy, null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        }
+    };
+    if ok == 0 || out.pbData.is_null() {
+        return None;
+    }
+    let v = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
+    unsafe { LocalFree(out.pbData as _) };
+    Some(v)
+}
+
+/// The own words saved before (empty, with a new key, if there are none or the file cannot
+/// be read — e.g. copied from another account).
+pub fn load_personal() -> openswitch::personal::Personal {
+    let read = std::fs::read(words_path()).ok().and_then(|b| dpapi(&b, false));
+    read.and_then(|b| openswitch::personal::Personal::from_bytes(&b)).unwrap_or_default()
+}
+
+/// Save the own words (bytes of `Personal::to_bytes`), encrypted for this Windows account.
+pub fn save_personal(bytes: &[u8]) {
+    ensure_data_dir();
+    let Some(enc) = dpapi(bytes, true) else {
+        log::error!("could not encrypt words.dat");
+        return;
+    };
+    let tmp = words_path().with_extension("tmp");
+    if let Err(e) = std::fs::write(&tmp, enc).and_then(|_| std::fs::rename(&tmp, words_path())) {
+        log::error!("could not write words.dat: {e}");
+    }
+}
+
+pub fn delete_personal() {
+    let _ = std::fs::remove_file(words_path());
+}
+
+/// Ask the tray app to forget the own words.
+pub fn clear_words() {
+    let h = tray_window();
+    if !h.is_null() {
+        unsafe { PostMessageW(h, WM_WORDS_CLEAR, 0, 0) };
+    } else {
+        delete_personal();
+    }
 }
 
 const ALWAYS_HEADER: &str = "# Слова, которые OpenSwitch всегда исправляет (выучены из ваших ручных исправлений).\r\n\
@@ -640,6 +706,20 @@ pub fn press_system_toggle() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_words_encrypted() {
+        let mut p = openswitch::personal::Personal::new();
+        p.add("ксенофонт");
+        let plain = p.to_bytes();
+        let enc = dpapi(&plain, true).expect("encrypt");
+        assert_ne!(enc, plain);
+        assert_eq!(dpapi(&enc, false).as_deref(), Some(plain.as_slice()));
+        let mut broken = enc.clone();
+        let last = broken.len() - 1;
+        broken[last] ^= 0xFF;
+        assert!(dpapi(&broken, false).is_none());
+    }
 
     /// Export, change, import in a scratch %APPDATA% (changes the environment of the test
     /// process, so it runs only on request: cargo test export_import -- --ignored).

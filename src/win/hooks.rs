@@ -264,6 +264,8 @@ pub(super) fn perform(actions: Vec<Action>, hwnd: HWND) {
 
 pub(super) enum FileJob {
     Exception(String),
+    /// Save the own words (unencrypted bytes; encrypted on the worker).
+    Words(Vec<u8>),
     /// Learn (with the layout code) or forget (None) a word.
     Always(String, Option<String>),
 }
@@ -280,6 +282,7 @@ pub(super) fn file_job(job: FileJob) {
             for job in rx {
                 match job {
                     FileJob::Exception(w) => sys::append_exception(&w),
+                    FileJob::Words(b) => sys::save_personal(&b),
                     FileJob::Always(w, code) => sys::update_always(&w, code.as_deref()),
                 }
             }

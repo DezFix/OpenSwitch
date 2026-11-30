@@ -582,6 +582,17 @@ impl SettingsApp {
         if !self.s.module_spelling {
             return;
         }
+        let (label, hint) = (t("Learn my words"), t("Words you type often (names, terms, slang) are never fixed and win among several fixes. Only encrypted fingerprints of words are kept on this computer, never the text; nothing is learned in password fields."));
+        if p.row(ui, &[label, hint, "dictionary", "privacy"]) {
+            setting_row(ui, label, Some(hint), |ui| {
+                ui.horizontal(|ui| {
+                    if ui.small_button(t("Forget my words")).clicked() {
+                        sys::clear_words();
+                    }
+                    toggle(ui, &mut self.s.learn_words);
+                });
+            });
+        }
         let note = t("Backspace right after a fix brings the word back; undo the same word twice and it is never fixed again (see «Words»).");
         if p.row(ui, &[note]) {
             ui.add_space(4.0);
