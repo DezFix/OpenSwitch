@@ -154,6 +154,8 @@ pub struct Settings {
     pub module_text: bool,
     /// Module "Spelling": typo fixes with the built-in dictionaries.
     pub module_spelling: bool,
+    /// Spelling: learn the user's own words (kept only as hashes, encrypted, see personal.rs).
+    pub learn_words: bool,
     /// Start with administrator rights through the Task Scheduler task (set by the settings
     /// window together with the task itself).
     pub run_as_admin: bool,
@@ -212,6 +214,7 @@ impl Default for Settings {
             module_layout: true,
             module_text: true,
             module_spelling: false,
+            learn_words: false,
             setup_done: false,
             enabled: true,
             run_as_admin: false,
@@ -302,6 +305,9 @@ module_layout = true
 module_text = true
 # Орфография: исправление опечаток по встроенным словарям
 module_spelling = false
+# Орфография: запоминать мои слова (что я часто пишу, не исправляется). Хранятся только
+# зашифрованные отпечатки слов (не текст), в words.dat; в экспорт настроек не попадают
+learn_words = false
 
 # Автоисправления включены (переключаются щелчком по значку в трее и Alt+Pause).
 # Когда выключены, ничего не исправляется само; горячие клавиши работают всегда.
@@ -449,6 +455,7 @@ impl Settings {
                 "module_layout" => parse_bool(v).map(|b| s.module_layout = b).is_some(),
                 "module_text" => parse_bool(v).map(|b| s.module_text = b).is_some(),
                 "module_spelling" => parse_bool(v).map(|b| s.module_spelling = b).is_some(),
+                "learn_words" => parse_bool(v).map(|b| s.learn_words = b).is_some(),
                 "setup_done" => parse_bool(v).map(|b| s.setup_done = b).is_some(),
                 "enabled" => parse_bool(v).map(|b| s.enabled = b).is_some(),
                 "run_as_admin" => parse_bool(v).map(|b| s.run_as_admin = b).is_some(),
@@ -572,6 +579,7 @@ impl Settings {
             ("module_layout", b(self.module_layout).to_string()),
             ("module_text", b(self.module_text).to_string()),
             ("module_spelling", b(self.module_spelling).to_string()),
+            ("learn_words", b(self.learn_words).to_string()),
             ("setup_done", b(self.setup_done).to_string()),
             ("enabled", b(self.enabled).to_string()),
             ("run_as_admin", b(self.run_as_admin).to_string()),

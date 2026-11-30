@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use crate::config::Settings;
 use crate::detect::Detector;
 use crate::layout::{KeyStroke, Lang};
+use crate::personal::Personal;
 use crate::spelling;
 use crate::text::{capitalize_keys, caps_accident, ends_sentence, needs_capital, without_caps, SENTENCE_END};
 
@@ -114,12 +115,22 @@ struct Word {
 /// unknown in every language of the layout are touched (a Ukrainian layout that also stands
 /// for Russian keeps Russian words).
 fn spell(d: &Detector, text: &str, lang: Lang) -> Option<Vec<KeyStroke>> {
+    spell_for(d, text, lang, None)
+}
+
+/// `spell` with the user's own words (`personal`, when "learn my words" is on): those are
+/// never fixed and win among several fixes.
+fn spell_for(d: &Detector, text: &str, lang: Lang, personal: Option<&Personal>) -> Option<Vec<KeyStroke>> {
     let languages = d.layouts.languages(lang);
     let (&main, others) = languages.split_first()?;
     if others.iter().any(|&l| d.model(l).clean(text).is_some_and(|w| d.model(l).rank(&w).is_some())) {
         return None;
     }
-    let fixed = spelling::correct(d.model(main), Some(d.layouts.map(lang)), text)?;
+    if personal.is_some_and(|p| p.is_own(text)) {
+        return None;
+    }
+    let user = |w: &str| personal.map_or(0, |p| p.count(w));
+    let fixed = spelling::correct_for(d.model(main), Some(d.layouts.map(lang)), text, &user)?;
     d.layouts.keys_for_text(&fixed, lang)
 }
 
@@ -187,6 +198,8 @@ pub struct Engine {
     /// Words whose automatic fix was undone with Backspace once in this session; a second
     /// undo makes the word an exception.
     undone: HashSet<String>,
+    /// The user's own words (module "Spelling", "learn my words").
+    pub personal: Personal,
 }
 
 impl Engine {
@@ -208,7 +221,13 @@ impl Engine {
             prev_lang: None,
             sentence_start: false,
             undone: HashSet::new(),
+            personal: Personal::new(),
         }
+    }
+
+    /// "Learn my words" is on and automatic fixes are allowed here (never in password fields).
+    fn learning(&self, auto_allowed: bool) -> bool {
+        self.settings.module_spelling && self.settings.learn_words && auto_allowed
     }
 
     pub fn reset(&mut self) {
@@ -462,6 +481,7 @@ impl Engine {
         let caps_on = s.module_text && s.fix_caps && auto_allowed;
         let capital_on = s.module_text && s.capitalize && auto_allowed;
         let spell_on = s.module_spelling && auto_allowed;
+        let learning = self.learning(auto_allowed);
         let Some(w) = &mut self.word else {
             return Output::pass();
         };
@@ -495,7 +515,12 @@ impl Engine {
             } else {
                 spell_on
                     && !self.detector.never_switch.contains(&typed)
-                    && match spell(&self.detector, &self.detector.layouts.render(&keys, to), to) {
+                    && match spell_for(
+                        &self.detector,
+                        &self.detector.layouts.render(&keys, to),
+                        to,
+                        learning.then_some(&self.personal),
+                    ) {
                         Some(fixed) => {
                             keys = fixed;
                             true
@@ -535,12 +560,18 @@ impl Engine {
                 self.prev_lang = Some(to);
                 self.sentence_start = ends_sentence(&self.detector.layouts.render(&w.keys, to));
                 let after = self.detector.layouts.render(&w.keys, to);
+                if learning && !switch && !spelled {
+                    self.personal.add(&after); // only a capital letter or CapsLock was fixed
+                }
                 let fixed = (switch || spelled).then_some(Fix { typed, before, after });
                 return Output { swallow: true, actions, auto_fix: true, fixed };
             }
         }
         let mut out = Output::pass();
         if w.trailing == 0 {
+            if learning && !w.manual && !w.keys.is_empty() {
+                self.personal.add(&self.detector.layouts.render(&w.keys, w.shown_lang));
+            }
             self.prev_lang = Some(w.shown_lang);
             self.sentence_start = ends_sentence(&self.detector.layouts.render(&w.keys, w.shown_lang));
             if w.learn_pending {
@@ -617,6 +648,9 @@ impl Engine {
             self.forced = Some((w.typed_lang, now));
         }
         let word = layouts.render(&keys, w.typed_lang).to_lowercase();
+        if self.settings.module_spelling && self.settings.learn_words && w.shown_lang == w.typed_lang {
+            self.personal.add(&word); // the user wants this word as typed
+        }
         if !self.undone.insert(word.clone()) {
             self.detector.never_switch.insert(word.clone());
             actions.push(Action::AddException(word));
@@ -1085,6 +1119,24 @@ mod tests {
         e.reset();
         typ(&mut e, "првиет", Lang::Ru, &mut t);
         assert!(!space(&mut e, Lang::Ru, &mut t).swallow);
+    }
+
+    #[test]
+    fn learns_own_words() {
+        // «ксенофонтик» would be fixed? whatever it is, typed and kept 3 times it is the user's
+        // word; nothing is learned when "learn my words" is off or fixes are not allowed.
+        let s = Settings { module_spelling: true, learn_words: true, ..Settings::default() };
+        let mut e = Engine::new(Detector::new(), s);
+        let mut t = 0;
+        for _ in 0..crate::personal::OWN_WORD {
+            typ(&mut e, "ксенофонтик", Lang::Ru, &mut t);
+            space(&mut e, Lang::Ru, &mut t);
+        }
+        assert!(e.personal.is_own("ксенофонтик") && e.personal.dirty);
+        let mut off = Engine::new(Detector::new(), Settings { module_spelling: true, ..Settings::default() });
+        typ(&mut off, "ксенофонтик", Lang::Ru, &mut t);
+        space(&mut off, Lang::Ru, &mut t);
+        assert!(off.personal.is_empty());
     }
 
     #[test]

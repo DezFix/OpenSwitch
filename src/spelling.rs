@@ -204,8 +204,24 @@ pub fn correct_with(model: &LangModel, map: Option<&KeyMap>, typed: &str, t: &Tu
     explain(model, map, typed, t).ok()
 }
 
+/// `correct` where `user` tells how often the user types a word (see `personal.rs`): a fix the
+/// user often types counts as a four times more frequent word.
+pub fn correct_for(model: &LangModel, map: Option<&KeyMap>, typed: &str, user: &dyn Fn(&str) -> u16) -> Option<String> {
+    explain_for(model, map, typed, &Tuning::default(), user).ok()
+}
+
 /// `correct_with` that also says why a word is left alone (for the evaluations).
 pub fn explain(model: &LangModel, map: Option<&KeyMap>, typed: &str, t: &Tuning) -> Result<String, &'static str> {
+    explain_for(model, map, typed, t, &|_| 0)
+}
+
+fn explain_for(
+    model: &LangModel,
+    map: Option<&KeyMap>,
+    typed: &str,
+    t: &Tuning,
+    user: &dyn Fn(&str) -> u16,
+) -> Result<String, &'static str> {
     let chars: Vec<char> = typed.chars().collect();
     if chars.len() < TABLE_MIN_LEN || !chars.iter().all(|c| c.is_alphabetic()) {
         return Err("short or not letters");
@@ -239,7 +255,10 @@ pub fn explain(model: &LangModel, map: Option<&KeyMap>, typed: &str, t: &Tuning)
         if lex.is_some_and(|l| !l.contains(&cand)) {
             return; // frequent, but not a correct word itself (вообщем, alot)
         }
-        let cost = rank as u64 * if likely { 1 } else { t.unlikely };
+        let mut cost = rank as u64 * if likely { 1 } else { t.unlikely };
+        if user(&cand) >= crate::personal::OWN_WORD {
+            cost = (cost / 4).max(1); // a word the user often types
+        }
         match found.iter_mut().find(|e| e.1 == cand) {
             Some(e) if cost < e.0 => *e = (cost, cand, edit, pos, likely),
             Some(_) => {}
