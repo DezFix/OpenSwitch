@@ -26,7 +26,9 @@ use crate::admin;
 use crate::clipboard;
 use crate::history;
 use crate::password::{self, WM_PASSWORD};
-use crate::sys::{self, w, APP_NAME, OUR_MARK, WINDOW_CLASS, WM_HISTORY_CLEAR, WM_QUIT_APP, WM_RELOAD, WM_SUSPEND};
+use crate::sys::{
+    self, w, APP_NAME, OUR_MARK, WINDOW_CLASS, WM_HISTORY_CLEAR, WM_QUIT_APP, WM_RELOAD, WM_SUSPEND, WM_WORDS_CLEAR,
+};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -211,6 +213,14 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             });
             0
         }
+        WM_WORDS_CLEAR => {
+            with_app(|app| {
+                app.engine.personal.clear();
+                app.engine.personal.dirty = false;
+            });
+            sys::delete_personal();
+            0
+        }
         WM_SOUND => {
             sound::click();
             0
@@ -278,12 +288,14 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                 TIMER_REHOOK => {
                     // Windows silently drops low-level hooks that were slow once; re-install periodically.
                     install_hooks();
+                    save_personal(false);
                 }
                 _ => {}
             }
             0
         }
         WM_DESTROY => {
+            save_personal(true);
             remove_tray(hwnd);
             PostQuitMessage(0);
             0
@@ -368,6 +380,7 @@ pub fn run() {
         detector.skip_code = settings.skip_code;
         let mut engine = Engine::new(detector, settings);
         engine.caps = (GetKeyState(VK_CAPITAL as i32) & 1) != 0;
+        engine.personal = sys::load_personal();
 
         let hinst = GetModuleHandleW(null());
         let class = w(WINDOW_CLASS);
@@ -406,7 +419,7 @@ pub fn run() {
         let taskbar_created = RegisterWindowMessageW(w("TaskbarCreated").as_ptr());
         // With administrator rights Windows drops messages from normal programs (the shell,
         // our settings window started by hand): let ours through.
-        for m in [WM_TRAY, WM_RELOAD, WM_SUSPEND, WM_QUIT_APP, WM_HISTORY_CLEAR, taskbar_created] {
+        for m in [WM_TRAY, WM_RELOAD, WM_SUSPEND, WM_QUIT_APP, WM_HISTORY_CLEAR, WM_WORDS_CLEAR, taskbar_created] {
             ChangeWindowMessageFilterEx(hwnd, m, MSGFLT_ALLOW, null_mut());
         }
 
@@ -508,5 +521,24 @@ pub fn run() {
             }
         });
         CloseHandle(mutex);
+    }
+}
+
+/// Save the own words if they changed: on the file worker, or right here when quitting.
+fn save_personal(now: bool) {
+    let bytes = with_app(|app| {
+        let p = &mut app.engine.personal;
+        p.dirty.then(|| {
+            p.dirty = false;
+            p.to_bytes()
+        })
+    })
+    .flatten();
+    if let Some(b) = bytes {
+        if now {
+            sys::save_personal(&b);
+        } else {
+            hooks::file_job(hooks::FileJob::Words(b));
+        }
     }
 }
