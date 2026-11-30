@@ -81,9 +81,11 @@
 
 ## 1.0
 
-- [ ] Заморозить формат `settings.ini` (дальше — только с миграцией).
+- [x] Заморозить формат `settings.ini` (дальше — только с миграцией): ключ `format = 1`,
+      снимок `tests/fixtures/settings-1.0.ini` и тест, что его ключи читаются и пишутся как были.
 - [ ] Ручной прогон по чек-листу (`docs/CHECKLIST.md`): Chrome, Firefox, Telegram, VS Code, Word, игры.
-- [ ] README с GIF-демо, сравнение с Punto Switcher / Caramba.
+- [x] README: сравнение с Punto Switcher / Caramba.
+- [ ] GIF-демо в README (записать на настоящей Windows).
 - [ ] Версия 1.0.0: слияние в `main`, тег, релиз.
 
 ## После 1.0 (идеи)

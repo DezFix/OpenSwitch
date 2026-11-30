@@ -294,9 +294,17 @@ pub fn import_bundle(text: &str) -> Option<Vec<(String, String)>> {
 /// Values of `theme`.
 pub const THEMES: [&str; 3] = ["system", "light", "dark"];
 
+/// Version of the settings.ini format. Frozen since OpenSwitch 1.0: a key of
+/// `tests/fixtures/settings-1.0.ini` keeps its name and the meaning of its values; new options
+/// may be added. Anything else needs a new format number and a migration in `Settings::parse`.
+pub const FORMAT: u32 = 1;
+
 pub const DEFAULT_FILE: &str = "\
 # OpenSwitch - настройки. Удобнее менять в окне «Настройки» (меню значка в трее).\n# После ручной правки файла: меню в трее -> «Перечитать настройки».
 # Значения true/false. Горячие клавиши: Pause, Shift+Pause, Alt+Pause, Ctrl+Shift+F12, ScrollLock, none ...
+
+# Версия формата этого файла (её меняет только программа)
+format = 1
 
 # Модули: что OpenSwitch делает. Каждый включается отдельно.
 # Раскладка: исправление слов, набранных не в той раскладке, горячие клавиши
@@ -451,6 +459,15 @@ impl Settings {
                 continue;
             };
             let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+            if k == "format" {
+                // Files without it are from before 1.0 and read the same way.
+                match v.parse::<u32>() {
+                    Ok(f) if f <= FORMAT => {}
+                    Ok(_) => warn.push(i18n::f("settings.ini was written by a newer OpenSwitch (format {}): options it does not know are ignored", &[&v])),
+                    Err(_) => warn.push(i18n::f("line {}: bad value for '{}'", &[&(n + 1), &k])),
+                }
+                continue;
+            }
             let ok = match k.as_str() {
                 "module_layout" => parse_bool(v).map(|b| s.module_layout = b).is_some(),
                 "module_text" => parse_bool(v).map(|b| s.module_text = b).is_some(),
@@ -576,6 +593,7 @@ impl Settings {
         let ex: Vec<&str> = ex.iter().map(|s| s.as_str()).collect();
         let mut t = String::from(DEFAULT_FILE);
         for (k, v) in [
+            ("format", FORMAT.to_string()),
             ("module_layout", b(self.module_layout).to_string()),
             ("module_text", b(self.module_text).to_string()),
             ("module_spelling", b(self.module_spelling).to_string()),
@@ -704,6 +722,22 @@ mod tests {
         for vk in [0, 0x2E, 0x25, 0x0D, 0x1B, 0x10] {
             assert!(!is_hotkey_key(vk), "{vk:#x}");
         }
+    }
+
+    /// The format of 1.0 is frozen: every key of the 1.0 file still reads without warnings and
+    /// is written back the same. If this fails, do not edit the fixture: keep the old key
+    /// working (or bump FORMAT and migrate it in `Settings::parse`).
+    #[test]
+    fn settings_format_1_frozen() {
+        let fixture = include_str!("../tests/fixtures/settings-1.0.ini").replace("\r\n", "\n");
+        let (s, w) = Settings::parse(&fixture);
+        assert!(w.is_empty(), "{w:?}");
+        let again = s.to_text();
+        for line in fixture.lines().filter(|l| l.contains('=') && !l.trim_start().starts_with('#')) {
+            assert!(again.lines().any(|l| l == line), "settings.ini 1.0 line changed: {line}");
+        }
+        let (_, w) = Settings::parse("format = 2\nmodule_layout = true\nsome_future_option = 1\n");
+        assert_eq!(w.len(), 2, "{w:?}"); // newer format + an unknown option
     }
 
     /// A settings.ini written by OpenSwitch 0.3.0 still reads without warnings, keeps its
