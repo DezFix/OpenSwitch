@@ -89,7 +89,7 @@ jobs:
           $v = "${{ github.ref_name }}"
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/openswitch.exe dist/openswitch.exe
-          Compress-Archive -Path target/release/openswitch.exe, LICENSE, README.md -DestinationPath "dist/OpenSwitch-$v-windows-x64.zip"
+          Compress-Archive -Path target/release/openswitch.exe, LICENSE, README.md, data/LEXICON-LICENSES.txt -DestinationPath "dist/OpenSwitch-$v-windows-x64.zip"
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$($v.TrimStart('v'))" /O"dist" installer\openswitch.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -61,6 +61,7 @@ Name: "desktopicon"; Description: "{cm:DesktopIcon}"; Flags: unchecked
 Source: "..\target\release\openswitch.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 Source: "..\README.md"; DestDir: "{app}"
+Source: "..\data\LEXICON-LICENSES.txt"; DestDir: "{app}"
 
 [Icons]
 Name: "{group}\OpenSwitch"; Filename: "{app}\openswitch.exe"

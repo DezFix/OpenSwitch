@@ -1087,6 +1087,24 @@ mod tests {
         assert!(!space(&mut e, Lang::Ru, &mut t).swallow);
     }
 
+    #[test]
+    fn spelling_table_two_words() {
+        // A frequent misspelling from the table, fixed into two words; Backspace puts it back.
+        let mut e = Engine::new(Detector::new(), Settings { module_spelling: true, ..Settings::default() });
+        let mut t = 0;
+        typ(&mut e, "вообщем", Lang::Ru, &mut t);
+        let o = space(&mut e, Lang::Ru, &mut t);
+        assert_eq!(o.actions, vec![Action::Backspace(7), Action::Type("в общем".into()), Action::Tap(VK_SPACE)]);
+        let o = e.on_key(VK_BACK, true, t + 10, Some(Lang::Ru), true);
+        assert_eq!(o.actions, vec![Action::Backspace(8), Action::Type("вообщем".into())]);
+        // a rare correct form is not touched, a frequent name neither
+        e.reset();
+        for w in ["подключениями", "настроенными", "порошенко"] {
+            typ(&mut e, w, Lang::Ru, &mut t);
+            assert!(!space(&mut e, Lang::Ru, &mut t).swallow, "{w}");
+        }
+    }
+
     /// The tray switch turns off every automatic fix (layout, text, spelling), not only the
     /// layout; the hotkeys keep working.
     #[test]

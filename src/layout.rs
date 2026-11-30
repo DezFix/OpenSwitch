@@ -101,6 +101,10 @@ fn find(vk: u8) -> Option<&'static KeyDef> {
     KEYS.iter().find(|d| d.vk == vk)
 }
 
+/// The space bar. It is never part of a typed word; it shows up in a word's keys only when a
+/// spelling fix is two words.
+const VK_SPACE_KEY: u8 = 0x20;
+
 /// Characters produced by each virtual key in one keyboard layout: `[normal, shift]`, plus
 /// whether CapsLock acts on the key like Shift (true for letters).
 ///
@@ -149,7 +153,11 @@ impl KeyMap {
     }
 
     /// Which key + shift produces `c` (ignores CapsLock). Word keys are preferred over others.
+    /// A space is the space bar (a spelling fix can be two words: вообщем -> в общем).
     fn key_for_char(&self, c: char) -> Option<(u8, bool)> {
+        if c == ' ' {
+            return Some((VK_SPACE_KEY, false));
+        }
         let mut fallback = None;
         for vk in 0..=255u8 {
             for shift in [false, true] {
@@ -282,7 +290,7 @@ impl Layouts {
 
     pub fn render(&self, keys: &[KeyStroke], lang: Lang) -> String {
         let m = self.map(lang);
-        keys.iter().filter_map(|&k| m.render_key(k)).collect()
+        keys.iter().filter_map(|&k| if k.vk == VK_SPACE_KEY { Some(' ') } else { m.render_key(k) }).collect()
     }
 
     /// Convert text that was typed in layout `from` as if it had been typed in `to`.
