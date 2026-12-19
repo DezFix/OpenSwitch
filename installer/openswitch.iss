@@ -78,25 +78,38 @@ Filename: "{app}\openswitch.exe"; Description: "{cm:RunNow}"; Flags: nowait post
 const
   WM_QUIT_APP = $8009; { WM_APP + 9: "quit" for OpenSwitch's hidden window }
 
-{ Ask a running OpenSwitch to quit (also one with administrator rights: it lets this message
-  through); versions without that message get a normal close request from taskkill. }
+{ Close every running OpenSwitch, or its file cannot be replaced. The tray app is asked to quit
+  with its own message (also one with administrator rights: it lets this message through).
+  The settings and first-run windows are separate processes, which may run without the tray
+  app: they get a normal close request from taskkill, and are ended if that does not help. }
 procedure CloseOpenSwitch();
 var
   Wnd: HWND;
   I, Code: Integer;
+  Force: String;
 begin
   Wnd := FindWindowByClassName('OpenSwitchWindow');
-  if Wnd = 0 then
-    Exit;
-  PostMessage(Wnd, WM_QUIT_APP, 0, 0);
-  for I := 1 to 30 do
+  if Wnd <> 0 then
   begin
-    Sleep(100);
-    if FindWindowByClassName('OpenSwitchWindow') = 0 then
-      Exit;
+    PostMessage(Wnd, WM_QUIT_APP, 0, 0);
+    for I := 1 to 30 do
+    begin
+      Sleep(100);
+      if FindWindowByClassName('OpenSwitchWindow') = 0 then
+        Break;
+    end;
   end;
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM openswitch.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  Sleep(1000);
+  Force := '';
+  for I := 1 to 15 do
+  begin
+    if I > 10 then
+      Force := '/F ';
+    if not Exec(ExpandConstant('{sys}\taskkill.exe'), Force + '/IM openswitch.exe', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      Exit;
+    if Code = 128 then { no such process: everything is closed }
+      Exit;
+    Sleep(300);
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
