@@ -64,6 +64,30 @@ jobs:
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.0.0 /O"dist" installer\openswitch.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Update over a running OpenSwitch
+        # The tray app and the settings window both hold openswitch.exe: the installer must close them.
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist/*-setup.exe).FullName
+          $opts = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER'
+          $first = Start-Process $setup -ArgumentList $opts -Wait -PassThru
+          if ($first.ExitCode -ne 0) { throw "install: exit code $($first.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\OpenSwitch\openswitch.exe"
+          Start-Process $exe
+          $settings = Start-Process $exe -ArgumentList '--settings' -PassThru
+          $deadline = (Get-Date).AddSeconds(60)
+          do {
+            Start-Sleep -Milliseconds 250
+            $settings.Refresh()
+            if ($settings.HasExited) { throw "the settings window closed by itself: $($settings.ExitCode)" }
+            if ((Get-Date) -gt $deadline) { throw 'the settings window did not open' }
+          } until ($settings.MainWindowHandle -ne 0)
+          $before = @(Get-CimInstance Win32_Process -Filter "Name='openswitch.exe'")
+          $before | ForEach-Object { "running: $($_.CommandLine)" }
+          $again = Start-Process $setup -ArgumentList $opts -Wait -PassThru
+          if ($again.ExitCode -ne 0) { throw "update: exit code $($again.ExitCode)" }
+          $left = Get-Process -Id $before.ProcessId -ErrorAction SilentlyContinue
+          if ($left) { throw 'OpenSwitch is still running after the update' }
       - uses: actions/upload-artifact@v4
         with:
           name: installer
