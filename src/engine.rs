@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use crate::config::Settings;
 use crate::detect::Detector;
 use crate::layout::{KeyStroke, Lang};
+use crate::lexicon::Lexicon;
 use crate::personal::Personal;
 use crate::spelling;
 use crate::text::{capitalize_keys, caps_accident, ends_sentence, needs_capital, without_caps, SENTENCE_END};
@@ -123,7 +124,13 @@ fn spell(d: &Detector, text: &str, lang: Lang) -> Option<Vec<KeyStroke>> {
 fn spell_for(d: &Detector, text: &str, lang: Lang, personal: Option<&Personal>) -> Option<Vec<KeyStroke>> {
     let languages = d.layouts.languages(lang);
     let (&main, others) = languages.split_first()?;
-    if others.iter().any(|&l| d.model(l).clean(text).is_some_and(|w| d.model(l).rank(&w).is_some())) {
+    let is_word = |l| d.model(l).clean(text).is_some_and(|w| Lexicon::get(l).contains(&w));
+    if others.iter().any(|&l| is_word(l) || d.model(l).clean(text).is_some_and(|w| d.model(l).rank(&w).is_some())) {
+        return None;
+    }
+    // A Russian word typed in the Ukrainian layout (or the other way round) is no typo either.
+    let same_script = d.layouts.all().filter(|&l| l != lang && d.layouts.is_latin(l) == d.layouts.is_latin(lang));
+    if same_script.flat_map(|l| d.layouts.languages(l)).any(|&l| l != main && is_word(l)) {
         return None;
     }
     if personal.is_some_and(|p| p.is_own(text)) {
@@ -168,10 +175,17 @@ pub fn spell_other_layout(d: &Detector, keys: &[KeyStroke], from: Lang, gain: f3
         if fixed_score - from_score < gain {
             continue;
         }
-        if found.is_some() {
-            return None; // a typo in two layouts: unclear
+        let recent = |l: Lang| d.layouts.recency.get(l.index()).copied().unwrap_or(0);
+        match &found {
+            None => found = Some((to, fixed)),
+            // the same word in Russian and Ukrainian: the layout used last
+            Some((l, k)) if d.layouts.render(k, *l) == d.layouts.render(&fixed, to) => {
+                if recent(to) > recent(*l) {
+                    found = Some((to, fixed));
+                }
+            }
+            Some(_) => return None, // a typo in two layouts: unclear
         }
-        found = Some((to, fixed));
     }
     found
 }
@@ -713,7 +727,13 @@ impl Engine {
             && !self.detector.never_switch.contains(&word)
         {
             // Fixed by hand: the detector missed it. Learn it once the word is finished.
-            if w.trailing > 0 {
+            if !self.detector.learnable(&w.keys, w.typed_lang, to) {
+                // Drop what the previous press (another layout of the cycle) taught.
+                w.learn_pending = false;
+                if std::mem::take(&mut w.learned) && self.detector.always_switch.remove(&word).is_some() {
+                    actions.push(Action::Forget(word));
+                }
+            } else if w.trailing > 0 {
                 w.learned = true;
                 let code = self.detector.layouts.code(to).to_string();
                 self.detector.always_switch.insert(word.clone(), Some(code.clone()));
@@ -783,6 +803,36 @@ mod tests {
         t += 2000;
         typ(&mut e, "ghbdtn", Lang::En, &mut t);
         assert!(!e.on_key(VK_SPACE, true, t, Some(Lang::En), true).swallow);
+    }
+
+    /// Pause goes мы -> vs -> мі: the last one is no rule, and the one in between is dropped.
+    #[test]
+    fn real_words_are_not_learned_between_russian_and_ukrainian() {
+        for finished in [true, false] {
+            let mut e = Engine::new(Detector::new(), Settings::default());
+            e.detector.layouts = crate::layout::en_ru_ua();
+            let mut t = 1000;
+            typ(&mut e, "мы", Lang::Ru, &mut t);
+            if finished {
+                assert!(!space(&mut e, Lang::Ru, &mut t).swallow);
+            }
+            e.on_key(VK_PAUSE, true, t, Some(Lang::Ru), true);
+            let o = e.on_key(VK_PAUSE, true, t + 50, Some(Lang::En), true);
+            assert!(o.actions.contains(&Action::SwitchLayout(Lang(2))), "{:?}", o.actions);
+            assert_eq!(o.actions.contains(&Action::Forget("мы".into())), finished);
+            t += 100;
+            assert!(space(&mut e, Lang(2), &mut t).actions.is_empty());
+            assert!(e.detector.always_switch.is_empty());
+        }
+    }
+
+    #[test]
+    fn russian_words_in_the_ukrainian_layout_are_no_typos() {
+        let mut d = Detector::new();
+        d.layouts = crate::layout::en_ru_ua();
+        for w in ["думает", "правильно", "работает", "программа"] {
+            assert!(spell(&d, w, Lang(2)).is_none(), "{w}");
+        }
     }
 
     fn space(e: &mut Engine, lang: Lang, t: &mut u64) -> Output {

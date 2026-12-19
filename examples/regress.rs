@@ -40,7 +40,10 @@ const LIMITS: &[(&str, f64, bool)] = &[
     ("EN+RU: RU words switched (false)", 0.20, false),
     ("EN+RU: EN in RU layout detected", 96.5, true),
     ("EN+RU: RU in EN layout detected", 97.5, true),
-    ("EN+RU+UA: UK words switched (false)", 0.15, false),
+    ("EN+RU+UA: RU words switched (false)", 0.15, false),
+    ("EN+RU+UA: UK words switched (false)", 0.10, false),
+    ("EN+RU+UA: RU in EN layout, UK text", 0.10, false),
+    ("EN+RU+UA: UK in EN layout, RU text", 0.10, false),
     ("EN+RU+UA: UK in EN layout detected", 97.5, true),
     ("spelling: EN typos fixed", 70.0, true),
     ("spelling: RU typos fixed", 72.5, true),
@@ -81,6 +84,18 @@ fn switched(d: &Detector, list: &[&str], layout: Lang, typed: Lang) -> f64 {
         }
     }
     pct(hit, n)
+}
+
+/// Share of `list` (words of `layout`, the Cyrillic layout used last) that, typed in English,
+/// come out as a different word of the `other` Cyrillic layout.
+fn other_text(d: &Detector, list: &[&str], layout: Lang, other: Lang) -> f64 {
+    let mut hit = 0;
+    for w in list {
+        let Some(keys) = d.layouts.keys_for_text(w, layout) else { continue };
+        let v = d.check(&keys, Lang::En);
+        hit += (v.switch && v.to == other && v.alternative != **w) as usize;
+    }
+    pct(hit, list.len())
 }
 
 /// Neighbouring key to the right in the same row.
@@ -141,6 +156,11 @@ fn main() {
     let mut d3 = Detector::new();
     d3.layouts = en_ru_ua();
     let uk_words = words(&d3, Language::Uk, 0, 20_000, 1);
+    got.push(("EN+RU+UA: RU words switched (false)", switched(&d3, &ru_words, ru, ru)));
+    d3.layouts.touch(ru, 1);
+    got.push(("EN+RU+UA: RU in EN layout, UK text", other_text(&d3, &ru_words, ru, uk)));
+    d3.layouts.touch(uk, 2);
+    got.push(("EN+RU+UA: UK in EN layout, RU text", other_text(&d3, &uk_words, uk, ru)));
     got.push(("EN+RU+UA: UK words switched (false)", switched(&d3, &uk_words, uk, uk)));
     got.push(("EN+RU+UA: UK in EN layout detected", switched(&d3, &uk_words, uk, en)));
 
