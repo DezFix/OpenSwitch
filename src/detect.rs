@@ -12,6 +12,7 @@
 //! (see `examples/eval.rs`).
 
 use crate::layout::{KeyStroke, Lang, Language, Layouts};
+use crate::lexicon::Lexicon;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -217,6 +218,15 @@ impl Verdict {
     }
 }
 
+/// Typed in English, a word that exists in both Russian and Ukrainian (`ns`: «ты», «ті») goes
+/// to the layout used last unless the other word is more than this many times higher in the
+/// frequency list. Measured with `examples/eval_cyr.rs`.
+const RECENT_FACTOR: u32 = 50;
+
+/// A rare but real word (Russian «лук», «ищи») is switched between the alphabets only to a
+/// word at least this frequent. Measured with `examples/regress.rs` and `eval_cyr.rs`.
+const COMMON_RANK: u32 = 300;
+
 pub struct Detector {
     /// Language models, loaded the first time a layout needs them.
     models: [OnceLock<LangModel>; 3],
@@ -294,9 +304,13 @@ impl Detector {
         if self.never_switch.contains(&key) {
             return Verdict::keep(cur, raw_cur, "user exception");
         }
-        if let Some(code) = self.always_switch.get(&key) {
+        // A rule learned for this very layout (its code was another one then) says nothing here.
+        let learned = self.always_switch.get(&key).filter(|c| c.as_deref() != Some(self.layouts.code(cur)));
+        if let Some(code) = learned {
             let by_code = self.layouts.all().find(|&l| l != cur && code.as_deref() == Some(self.layouts.code(l)));
-            if let Some(to) = by_code.or_else(|| self.ranked_alternatives(keys, cur).first().copied()) {
+            let to = by_code.map(|l| self.recent_same_text(keys, cur, l));
+            let to = to.or_else(|| self.ranked_alternatives(keys, cur).first().copied());
+            if let Some(to) = to.filter(|&l| self.learnable(keys, cur, l)) {
                 let mut v = Verdict::keep(cur, raw_cur, "learned from a manual fix");
                 v.switch = true;
                 v.to = to;
@@ -319,7 +333,74 @@ impl Detector {
                 best = Some(v);
             }
         }
+        if let Some(b) = &mut best {
+            let to = self.prefer_recent(keys, cur, b.to);
+            if to != b.to {
+                b.to = to;
+                b.alternative = self.layouts.render(keys, to);
+            }
+        }
         best.or(kept).unwrap_or_else(|| Verdict::keep(cur, raw_cur, "no other layout"))
+    }
+
+    /// Rank of a typed word in the languages of `lang` (the best one), and whether it is a word
+    /// there at all: in the frequency list or in the full dictionary of word forms.
+    fn known_in(&self, raw: &str, lang: Lang) -> (bool, Option<u32>) {
+        let (mut known, mut rank) = (false, None);
+        for &l in self.layouts.languages(lang) {
+            let m = self.model(l);
+            let Some(w) = m.clean(raw) else { continue };
+            if let Some(r) = m.rank(&w) {
+                rank = Some(rank.map_or(r, |x: u32| x.min(r)));
+            }
+            known |= rank.is_some() || Lexicon::get(l).contains(&w);
+        }
+        (known, rank)
+    }
+
+    /// May a manual fix `cur` -> `to` of this word become a rule? Not between Russian and
+    /// Ukrainian when it is a real word as typed («мы» -> «мі»): one press of Pause must not
+    /// spoil an ordinary word for good.
+    pub fn learnable(&self, keys: &[KeyStroke], cur: Lang, to: Lang) -> bool {
+        self.layouts.is_latin(cur) != self.layouts.is_latin(to)
+            || !self.known_in(&self.layouts.render(keys, cur), cur).0
+    }
+
+    /// Other layouts with the script of `to` (Russian for Ukrainian) used after it, the most
+    /// recent first.
+    fn more_recent(&self, cur: Lang, to: Lang) -> Vec<Lang> {
+        let recent = |l: Lang| self.layouts.recency.get(l.index()).copied().unwrap_or(0);
+        let mut v: Vec<Lang> = self
+            .layouts
+            .all()
+            .filter(|&l| l != cur && l != to && self.layouts.get(l).is_some_and(|x| x.target))
+            .filter(|&l| self.layouts.is_latin(l) == self.layouts.is_latin(to) && recent(l) > recent(to))
+            .collect();
+        v.sort_by_key(|&l| std::cmp::Reverse(recent(l)));
+        v
+    }
+
+    /// `to`, or the layout used more recently that gives the same text.
+    fn recent_same_text(&self, keys: &[KeyStroke], cur: Lang, to: Lang) -> Lang {
+        let text = self.layouts.render(keys, to);
+        self.more_recent(cur, to).into_iter().find(|&l| self.layouts.render(keys, l) == text).unwrap_or(to)
+    }
+
+    /// `to`, or the layout of the same script used more recently, when the word makes sense
+    /// there too: whoever writes Russian means «ты» by `ns`, not «ті».
+    fn prefer_recent(&self, keys: &[KeyStroke], cur: Lang, to: Lang) -> Lang {
+        let text = self.layouts.render(keys, to);
+        let rank = self.known_in(&text, to).1;
+        let fits = |l: &Lang| {
+            let other = self.layouts.render(keys, *l);
+            other == text
+                || match (self.known_in(&other, *l), rank) {
+                    ((_, Some(o)), Some(r)) => o <= r.saturating_mul(RECENT_FACTOR),
+                    ((known, _), None) => known,
+                    _ => false,
+                }
+        };
+        self.more_recent(cur, to).into_iter().find(fits).unwrap_or(to)
     }
 
     /// Is switching to `a` more convincing than to `b`? The same text in two layouts (Russian
@@ -408,7 +489,14 @@ impl Detector {
         });
         // Same text in two layouts (Russian and Ukrainian «руку»): keep the first only.
         let mut seen = HashSet::new();
-        out.into_iter().filter(|x| seen.insert(x.3.clone())).map(|x| x.0).collect()
+        let mut list: Vec<Lang> = out.into_iter().filter(|x| seen.insert(x.3.clone())).map(|x| x.0).collect();
+        if let Some(&first) = list.first() {
+            let to = self.prefer_recent(keys, cur, first);
+            if let Some(i) = list.iter().position(|&l| l == to) {
+                list[..=i].rotate_right(1);
+            }
+        }
+        list
     }
 
     fn check_with(
@@ -513,6 +601,15 @@ impl Detector {
                 v.reason = "current is a known word";
                 return v;
             }
+        }
+
+        // Rarer words of the current language. Russian and Ukrainian share most letters, so
+        // between them any real word stays; a Latin alternative needs to be a common word.
+        let same_script = cur_lang.is_latin() == alt_lang.is_latin();
+        let real = || Lexicon::get(cur_lang).contains(&wc);
+        if (same_script || (clen >= 3 && ra.is_none_or(|a| a > COMMON_RANK))) && real() {
+            v.reason = "current is a real word";
+            return v;
         }
 
         let d = sa - sc;
@@ -661,6 +758,60 @@ mod tests {
         assert_eq!(d.check(&keys, Lang::En).to, Lang::Ru);
         d.layouts.touch(Lang(2), 100);
         assert_eq!(d.check(&keys, Lang::En).to, Lang(2));
+    }
+
+    #[test]
+    fn russian_and_ukrainian_words_stay() {
+        let mut d = Detector::new();
+        d.layouts = crate::layout::en_ru_ua();
+        for sensitivity in [1.0, 1.4, 2.0] {
+            d.sensitivity = sensitivity;
+            for (list, typed) in [
+                ("мы ты вы был было были бы сыр лук кук шеф ищи крым готовы базы формы курсы", Lang::Ru),
+                ("ми ти ви був було були мі сир крім готові бази форми курси сіль", Lang(2)),
+            ] {
+                for w in list.split(' ') {
+                    let keys = d.layouts.keys_for_text(w, typed).unwrap();
+                    let v = d.check(&keys, typed);
+                    assert!(!v.switch, "{w} -> {}", v.alternative);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_words_follow_the_recent_layout() {
+        let mut d = Detector::new();
+        d.layouts = crate::layout::en_ru_ua();
+        let to = |d: &Detector, w: &str| d.check(&d.layouts.keys_for_text(w, Lang::En).unwrap(), Lang::En).alternative;
+        d.layouts.touch(Lang::Ru, 1);
+        assert_eq!((to(&d, "ns"), to(&d, "vs"), to(&d, "rhsv")), ("ты".into(), "мы".into(), "крым".into()));
+        assert_eq!(to(&d, "ghbdsn"), "привіт"); // no such word in Russian
+        d.layouts.touch(Lang(2), 2);
+        assert_eq!((to(&d, "ns"), to(&d, "rhsv")), ("ті".into(), "крім".into()));
+        assert_eq!(to(&d, "vskj"), "мыло");
+        // Pause offers the same one first
+        let keys = d.layouts.keys_for_text("ns", Lang::En).unwrap();
+        assert_eq!(d.ranked_alternatives(&keys, Lang::En), vec![Lang(2), Lang::Ru]);
+    }
+
+    #[test]
+    fn learned_rules_spare_real_words() {
+        let mut d = Detector::new();
+        d.layouts = crate::layout::en_ru_ua();
+        let rule = |w: &str, code: &str| (w.to_string(), Some(code.to_string()));
+        d.always_switch = HashMap::from([rule("мы", "UA"), rule("nd", "UA"), rule("зва", "EN"), rule("гш", "RU")]);
+        let check = |d: &Detector, w: &str, l: Lang| {
+            let v = d.check(&d.layouts.keys_for_text(w, l).unwrap(), l);
+            v.switch.then_some(v.to)
+        };
+        assert_eq!(check(&d, "мы", Lang::Ru), None);
+        assert_eq!(check(&d, "зва", Lang::Ru), Some(Lang::En));
+        // learned for a layout whose text is the same in the one used now: no needless change
+        d.layouts.touch(Lang::Ru, 1);
+        assert_eq!(check(&d, "nd", Lang::En), Some(Lang::Ru));
+        d.layouts.touch(Lang(2), 2);
+        assert_eq!(check(&d, "nd", Lang::En), Some(Lang(2)));
     }
 
     #[test]

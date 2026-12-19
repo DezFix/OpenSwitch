@@ -493,9 +493,9 @@ fn primary_lang(hkl: HKL) -> usize {
     (hkl as usize) & 0x3FF
 }
 
-/// The dictionary language of a layout. Belarusian uses the Russian dictionary for now;
-/// layouts of other languages do not take part in switching.
-pub fn language_of_hkl(hkl: HKL) -> Option<Language> {
+/// The dictionary language Windows lists a layout under. Belarusian uses the Russian
+/// dictionary for now; layouts of other languages do not take part in switching.
+fn declared_language(hkl: HKL) -> Option<Language> {
     match primary_lang(hkl) {
         0x09 => Some(Language::En),
         0x19 | 0x23 => Some(Language::Ru),
@@ -504,11 +504,26 @@ pub fn language_of_hkl(hkl: HKL) -> Option<Language> {
     }
 }
 
+/// The dictionary language of a layout, by its letters: a Russian keyboard added under
+/// Ukrainian is Russian (see `KeyMap::language`). Remembered for each layout, because the
+/// tray icon asks for it all the time.
+pub fn language_of_hkl(hkl: HKL) -> Option<Language> {
+    static KNOWN: std::sync::Mutex<Vec<(usize, Language)>> = std::sync::Mutex::new(Vec::new());
+    let declared = declared_language(hkl)?;
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, l)) = known.iter().find(|(h, _)| *h == hkl as usize) {
+        return Some(*l);
+    }
+    let lang = read_keymap(hkl, declared).language(declared);
+    known.push((hkl as usize, lang));
+    Some(lang)
+}
+
 /// The layouts that take part in switching, in Windows' order, with their handles.
 /// A Ukrainian layout also counts as Russian when there is no Russian layout, so Russian
 /// typed in it is not "fixed". Layouts in `disabled` (codes) are never switched to.
 pub fn build_layouts(installed: &[HKL], disabled: &std::collections::HashSet<String>) -> (Layouts, Vec<HKL>) {
-    let has_ru = installed.iter().any(|h| primary_lang(*h) == 0x19);
+    let has_ru = installed.iter().any(|h| layout_code(*h) == "RU");
     let mut list = Vec::new();
     let mut hkls = Vec::new();
     for &hkl in installed {
@@ -528,20 +543,24 @@ pub fn build_layouts(installed: &[HKL], disabled: &std::collections::HashSet<Str
 
 /// Codes of the installed layouts that can take part in switching (for the settings window).
 pub fn layout_codes() -> Vec<&'static str> {
-    let mut v: Vec<&'static str> =
-        installed_layouts().into_iter().filter(|h| language_of_hkl(*h).is_some()).map(layout_code).collect();
-    v.dedup();
+    let mut v: Vec<&'static str> = Vec::new();
+    for hkl in installed_layouts() {
+        let code = layout_code(hkl);
+        if language_of_hkl(hkl).is_some() && !v.contains(&code) {
+            v.push(code);
+        }
+    }
     v
 }
 
 /// Short code for the tray icon.
 pub fn layout_code(hkl: HKL) -> &'static str {
-    match primary_lang(hkl) {
-        0x09 => "EN",
-        0x19 => "RU",
-        0x22 => "UA",
-        0x23 => "BY",
-        _ => "··",
+    match language_of_hkl(hkl) {
+        Some(Language::En) => "EN",
+        Some(Language::Ru) if primary_lang(hkl) == 0x23 => "BY",
+        Some(Language::Ru) => "RU",
+        Some(Language::Uk) => "UA",
+        None => "··",
     }
 }
 
@@ -747,5 +766,21 @@ mod tests {
         assert_eq!(always_lines(), vec!["ntrcn RU".to_string()]);
         assert!(import_settings(&settings_path()).is_err()); // a plain settings.ini is no export
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// Shows how the layouts of this computer are understood:
+    /// `cargo test installed_languages -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn installed_languages() {
+        let (layouts, hkls) = build_layouts(&installed_layouts(), &Default::default());
+        for (l, h) in layouts.list.iter().zip(hkls) {
+            println!("{:#010x} {} {:?}", h as usize, l.code, l.languages);
+        }
     }
 }

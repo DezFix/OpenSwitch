@@ -176,6 +176,30 @@ impl KeyMap {
         self.chars[vk as usize][0].is_some_and(char::is_alphabetic)
     }
 
+    /// The language this map is made for, judged by its letters. Windows lets any keyboard be
+    /// added to any language (a Russian keyboard under Ukrainian is common), so the language
+    /// the layout is listed under (`declared`) only decides when the letters do not: a map
+    /// with the letters of both languages, or too few letters to tell.
+    pub fn language(&self, declared: Language) -> Language {
+        let letters = || self.chars.iter().filter_map(|p| p[0]).filter(|c| c.is_alphabetic());
+        let latin = letters().filter(char::is_ascii_alphabetic).count();
+        let cyrillic = letters().filter(|c| ('\u{0400}'..='\u{04FF}').contains(c)).count();
+        if latin.max(cyrillic) < 20 {
+            return declared;
+        }
+        if latin > cyrillic {
+            return Language::En;
+        }
+        let russian = letters().any(|c| matches!(c, 'ы' | 'э' | 'ъ'));
+        let ukrainian = letters().any(|c| matches!(c, 'і' | 'ї' | 'є'));
+        match (russian, ukrainian) {
+            (true, false) => Language::Ru,
+            (false, true) => Language::Uk,
+            _ if declared.is_latin() => Language::Ru,
+            _ => declared,
+        }
+    }
+
     /// Does CapsLock change this key (i.e. it is a letter in this layout)?
     pub fn caps_sensitive(&self, vk: u8) -> bool {
         self.caps[vk as usize]
@@ -431,6 +455,21 @@ mod tests {
         ru.set(0xC0, Some('ґ'), Some('Ґ'), true);
         ru.set(0xE2, Some('ы'), Some('Ы'), true); // VK_OEM_102
         Layouts::pair(KeyMap::builtin(Lang::En), ru)
+    }
+
+    #[test]
+    fn language_comes_from_the_letters() {
+        use Language::*;
+        let (en, ru, uk) = (KeyMap::builtin(Lang::En), KeyMap::builtin(Lang::Ru), ukrainian_map());
+        // a Russian keyboard added under Ukrainian, a US one under Russian, ...
+        assert_eq!(ru.language(Uk), Ru);
+        assert_eq!(ru.language(En), Ru);
+        assert_eq!(uk.language(Ru), Uk);
+        assert_eq!(en.language(Ru), En);
+        assert_eq!((en.language(En), ru.language(Ru), uk.language(Uk)), (En, Ru, Uk));
+        // letters of both languages: as listed in Windows
+        assert_eq!(ukrainian_hybrid().map(Lang::Ru).language(Uk), Uk);
+        assert_eq!(KeyMap::empty().language(Uk), Uk);
     }
 
     #[test]
