@@ -146,6 +146,9 @@ struct App {
     password_seq: usize,
     /// Top-level window of the last focus event.
     password_root: HWND,
+    /// Foreground window `password` was found out for (its focused control may belong to
+    /// another top-level window).
+    password_fg: HWND,
     password_tx: Option<Sender<password::Query>>,
 }
 
@@ -273,8 +276,7 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                 TIMER_VERIFY => verify_layout(hwnd),
                 TIMER_WATCH => {
                     // settings.ini or exceptions.txt edited by hand: apply without asking.
-                    let changed = with_app(|app| app.files_stamp != sys::files_stamp()).unwrap_or(false);
-                    if changed {
+                    if files_changed() {
                         let warn = reload();
                         if !warn.is_empty() {
                             log::warn!("settings.ini: {}", warn.join("; "));
@@ -449,6 +451,7 @@ pub fn run() {
                 password: Password::No,
                 password_seq: 0,
                 password_root: null_mut(),
+                password_fg: null_mut(),
                 password_tx: Some(password::spawn_worker(hwnd)),
             })
         });

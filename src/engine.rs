@@ -19,6 +19,8 @@ pub const VK_CONTROL: u8 = 0x11;
 pub const VK_MENU: u8 = 0x12;
 pub const VK_CAPITAL: u8 = 0x14;
 pub const VK_SPACE: u8 = 0x20;
+const VK_NUMPAD0: u8 = 0x60;
+const VK_NUMPAD9: u8 = 0x69;
 pub const VK_LWIN: u8 = 0x5B;
 pub const VK_RWIN: u8 = 0x5C;
 pub const VK_LSHIFT: u8 = 0xA0;
@@ -110,6 +112,37 @@ struct Word {
     cycle: Vec<Lang>,
     /// The word starts a sentence (it came after . ! ? or Enter).
     sentence_start: bool,
+    /// What stands right before the word.
+    after: Before,
+}
+
+/// What is known about the text right before the caret (or before a word).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// Nothing is known (a click, arrows...) or a sign that ends words: a new word may start.
+    Unknown,
+    /// This many spaces after an earlier word; 0 = the caret touches that word's letters.
+    Spaces(usize),
+    /// A digit.
+    Digit,
+}
+
+impl Word {
+    /// Only a piece of a word (the user went back with Backspace into an earlier word and
+    /// types on), or a single letter after a digit (3d, 7z, 5c): never fixed by itself.
+    fn is_piece(&self) -> bool {
+        self.after == Before::Spaces(0) || (self.after == Before::Digit && self.keys.len() == 1)
+    }
+
+    /// The user edits the word: what is on the screen counts as typed from now on.
+    fn edited(&mut self) {
+        if self.auto {
+            self.auto = false;
+            self.original = None;
+            self.typed_lang = self.shown_lang;
+            self.cycle.clear();
+        }
+    }
 }
 
 /// Module "Spelling" for a word shown in layout `lang`: the keys of the fixed word. Only words
@@ -200,6 +233,8 @@ pub struct Engine {
     alt: [bool; 2],
     win: [bool; 2],
     pub caps: bool,
+    /// CapsLock is held down (Windows toggles it on the first press only, not on repeats).
+    caps_down: bool,
     forced: Option<(Lang, u64)>,
     shift_down_at: Option<u64>,
     shift_clean: bool,
@@ -209,6 +244,8 @@ pub struct Engine {
     /// The next word starts a sentence: the last thing typed was . ! ? (and spaces) or Enter.
     /// False when unknown (after a click, a window change, arrows...).
     sentence_start: bool,
+    /// What stands before the caret while no word is tracked.
+    before: Before,
     /// Words whose automatic fix was undone with Backspace once in this session; a second
     /// undo makes the word an exception.
     undone: HashSet<String>,
@@ -228,12 +265,14 @@ impl Engine {
             alt: [false; 2],
             win: [false; 2],
             caps: false,
+            caps_down: false,
             forced: None,
             shift_down_at: None,
             shift_clean: false,
             last_shift_tap: None,
             prev_lang: None,
             sentence_start: false,
+            before: Before::Unknown,
             undone: HashSet::new(),
             personal: Personal::new(),
         }
@@ -248,6 +287,7 @@ impl Engine {
         self.word = None;
         self.prev_lang = None;
         self.sentence_start = false;
+        self.before = Before::Unknown;
         self.last_shift_tap = None;
         self.shift_clean = false;
     }
@@ -259,7 +299,25 @@ impl Engine {
         self.ctrl = [false; 2];
         self.alt = [false; 2];
         self.win = [false; 2];
+        self.caps_down = false;
         self.reset();
+    }
+
+    /// Follow the CapsLock state. The host also calls this for keys it does not pass to
+    /// `on_key` (programs set to "off"), or the state would be wrong afterwards.
+    pub fn track_caps(&mut self, vk: u8, down: bool) {
+        if vk == VK_CAPITAL {
+            if down && !self.caps_down {
+                self.caps = !self.caps;
+            }
+            self.caps_down = down;
+        }
+    }
+
+    /// No word is tracked any more; `before` is what stands before the caret now.
+    fn end_word(&mut self, before: Before) {
+        self.word = None;
+        self.before = before;
     }
 
     /// Overwrite the modifier state with the real one (fixes keys released on the secure
@@ -315,6 +373,7 @@ impl Engine {
         let is_shift = matches!(vk, VK_SHIFT | VK_LSHIFT | VK_RSHIFT);
 
         if !down {
+            self.track_caps(vk, false);
             match vk {
                 VK_LSHIFT | VK_SHIFT => self.lshift = false,
                 VK_RSHIFT => self.rshift = false,
@@ -390,11 +449,6 @@ impl Engine {
         if modifier {
             return Output::pass();
         }
-        if vk == VK_CAPITAL {
-            self.caps = !self.caps;
-            return Output::pass();
-        }
-
         let (ctrl, alt, shift, win) = (self.ctrl(), self.alt(), self.shift(), self.win());
         let s = &self.settings;
         let hotkeys = s.module_layout;
@@ -403,18 +457,30 @@ impl Engine {
             return Output { swallow: true, actions: self.convert_word(lang, now), ..Default::default() };
         }
         if hotkeys && s.hotkey_convert_selection.matches(vk, ctrl, alt, shift, win) {
-            self.word = None;
+            self.end_word(Before::Unknown);
             return Output { swallow: true, actions: vec![Action::ConvertSelection], ..Default::default() };
         }
         if hotkeys && s.hotkey_toggle_auto.matches(vk, ctrl, alt, shift, win) {
             return Output { swallow: true, actions: vec![Action::ToggleAuto], ..Default::default() };
         }
+        if vk == VK_CAPITAL {
+            self.track_caps(vk, true);
+            return Output::pass();
+        }
         if ctrl || alt || win {
-            self.word = None;
+            // AltGr types a letter (Ukrainian ґ): what follows continues the same word.
+            let altgr = self.alt[1] && !win && self.detector.layouts.is_word_key(vk);
+            self.end_word(if altgr { Before::Spaces(0) } else { Before::Unknown });
+            // Pasted text or a moved caret: no sentence start any more. Win+Space only switches
+            // the layout, Ctrl+Enter is a kind of Enter.
+            if !(win && vk == VK_SPACE) && vk != VK_RETURN {
+                self.sentence_start = false;
+            }
             return Output::pass();
         }
         let Some(lang) = self.effective_lang(layout, now) else {
-            self.word = None;
+            self.end_word(Before::Unknown);
+            self.sentence_start = false;
             return Output::pass();
         };
 
@@ -426,14 +492,20 @@ impl Engine {
             }
             if self.word.is_none() {
                 self.sentence_start = false;
+                self.before = match self.before {
+                    Before::Spaces(n) => Before::Spaces(n.saturating_sub(1)),
+                    _ => Before::Unknown,
+                };
             }
             if let Some(w) = &mut self.word {
                 if w.trailing > 0 {
                     w.trailing -= 1;
                 } else {
+                    w.edited();
                     w.keys.pop();
                     if w.keys.is_empty() {
-                        self.word = None;
+                        let before = w.after;
+                        self.end_word(before);
                     }
                 }
             }
@@ -452,8 +524,16 @@ impl Engine {
             let after_switch = self.settings.careful_after_switch && self.prev_lang.is_some_and(|p| p != lang);
             self.detector.layouts.touch(lang, now);
             match &mut self.word {
-                Some(w) if w.trailing == 0 && w.shown_lang == lang => w.keys.push(ks),
+                Some(w) if w.trailing == 0 && w.shown_lang == lang => {
+                    w.edited();
+                    w.keys.push(ks);
+                }
                 _ => {
+                    let after = match &self.word {
+                        Some(w) if w.trailing > 0 => Before::Spaces(w.trailing),
+                        Some(_) => Before::Unknown,
+                        None => self.before,
+                    };
                     self.word = Some(Word {
                         keys: vec![ks],
                         typed_lang: lang,
@@ -467,6 +547,7 @@ impl Engine {
                         learned: false,
                         cycle: Vec::new(),
                         sentence_start,
+                        after,
                     })
                 }
             }
@@ -474,16 +555,23 @@ impl Engine {
         }
 
         if vk == VK_SPACE || (vk == VK_RETURN && self.settings.switch_on_enter) {
+            if self.word.is_none() {
+                self.before = match self.before {
+                    Before::Spaces(n) => Before::Spaces(n + 1),
+                    _ => Before::Unknown,
+                };
+            }
             let out = self.boundary(vk, now, auto_allowed);
             if vk == VK_RETURN {
-                self.word = None;
+                self.end_word(Before::Unknown);
                 self.sentence_start = true;
             }
             return out;
         }
 
         // Any other key (digits, arrows, Tab, Delete, Esc, F-keys, numpad...) ends tracking.
-        self.word = None;
+        let digit = vk.is_ascii_digit() && !shift || matches!(vk, VK_NUMPAD0..=VK_NUMPAD9);
+        self.end_word(if digit { Before::Digit } else { Before::Unknown });
         self.sentence_start =
             vk == VK_RETURN || self.punctuation(vk, shift, lang).is_some_and(|c| c == '!' || c == '?');
         Output::pass()
@@ -499,9 +587,13 @@ impl Engine {
         let Some(w) = &mut self.word else {
             return Output::pass();
         };
-        if w.trailing == 0 && !w.manual && !w.keys.is_empty() {
+        let piece = w.is_piece();
+        if w.trailing == 0 && !w.manual && !piece && !w.keys.is_empty() {
             let from = w.shown_lang;
             let care = if w.after_switch { CAREFUL } else { 1.0 };
+            let typed = self.detector.layouts.render(&w.keys, w.typed_lang).to_lowercase();
+            // An exception is left alone by every module.
+            let never = self.detector.never_switch.contains(&typed);
             let verdict = if auto_on { Some(self.detector.check_careful(&w.keys, from, care)) } else { None };
             let mut switch = verdict.as_ref().is_some_and(|v| v.switch);
             let mut to = verdict.filter(|v| v.switch).map_or(from, |v| v.to);
@@ -519,16 +611,15 @@ impl Engine {
                     other_fix = Some(k);
                 }
             }
-            let caps_fix = caps_on && caps_accident(&w.keys, self.detector.layouts.map(to));
+            let caps_fix = caps_on && !never && caps_accident(&w.keys, self.detector.layouts.map(to));
             let n = self.detector.layouts.render(&w.keys, from).chars().count();
             let mut keys = if caps_fix { without_caps(&w.keys) } else { w.keys.clone() };
-            let typed = self.detector.layouts.render(&w.keys, w.typed_lang).to_lowercase();
             let spelled = if let Some(k) = other_fix {
                 keys = k;
                 true
             } else {
                 spell_on
-                    && !self.detector.never_switch.contains(&typed)
+                    && !never
                     && match spell_for(
                         &self.detector,
                         &self.detector.layouts.render(&keys, to),
@@ -543,6 +634,7 @@ impl Engine {
                     }
             };
             let capital = capital_on
+                && !never
                 && needs_capital(
                     &self.detector.layouts.render(&keys, to),
                     w.sentence_start,
@@ -583,7 +675,7 @@ impl Engine {
         }
         let mut out = Output::pass();
         if w.trailing == 0 {
-            if learning && !w.manual && !w.keys.is_empty() {
+            if learning && !w.manual && !piece && !w.keys.is_empty() {
                 self.personal.add(&self.detector.layouts.render(&w.keys, w.shown_lang));
             }
             self.prev_lang = Some(w.shown_lang);
@@ -622,7 +714,7 @@ impl Engine {
     /// Only when the key is no letter in any layout (in English «,» and «.» are Russian «б»
     /// and «ю», the start of the next word typed in the wrong layout).
     fn space_before_punctuation(&mut self, vk: u8, shift: bool, lang: Lang, auto_allowed: bool) -> Option<Output> {
-        if !self.settings.fix_space || !auto_allowed {
+        if !self.settings.module_text || !self.settings.fix_space || !auto_allowed {
             return None;
         }
         let spaces = self.word.as_ref().filter(|w| w.trailing > 0)?.trailing;
@@ -635,7 +727,7 @@ impl Engine {
         if letter_somewhere {
             return None;
         }
-        self.word = None;
+        self.end_word(Before::Unknown);
         self.sentence_start = SENTENCE_END.contains(&c);
         Some(Output {
             swallow: true,
@@ -686,6 +778,17 @@ impl Engine {
             return vec![];
         }
         let from = w.shown_lang;
+        let n = self.detector.layouts.render(&w.keys, from).chars().count() + w.trailing;
+        if w.auto {
+            if let Some(keys) = w.original.take() {
+                let typed = self.detector.layouts.render(&keys, w.typed_lang).to_lowercase();
+                if from != w.typed_lang || typed != self.detector.layouts.render(&w.keys, from).to_lowercase() {
+                    w.keys = keys; // undo everything the fix did, spelling and capitals included
+                } else {
+                    w.auto = false; // only capitals were fixed: convert the word as usual
+                }
+            }
+        }
         let to = if w.auto {
             // Undo an automatic fix.
             w.typed_lang
@@ -697,13 +800,15 @@ impl Engine {
             let i = w.cycle.iter().position(|&l| l == from).unwrap_or(0);
             w.cycle[(i + 1) % w.cycle.len()]
         };
-        if to == from {
+        if to == from && !w.auto {
             return vec![];
         }
-        let n = self.detector.layouts.render(&w.keys, from).chars().count() + w.trailing;
         let mut text = self.detector.layouts.render(&w.keys, to);
         text.push_str(&" ".repeat(w.trailing));
-        let mut actions = vec![Action::Backspace(n), Action::Type(text), Action::SwitchLayout(to)];
+        let mut actions = vec![Action::Backspace(n), Action::Type(text)];
+        if to != from {
+            actions.push(Action::SwitchLayout(to));
+        }
         let reverting = to == w.typed_lang;
         let word = self.detector.layouts.render(&w.keys, w.typed_lang).to_lowercase();
         if w.auto && reverting {
@@ -1318,5 +1423,164 @@ mod tests {
         }
         let o = e.on_key(VK_SPACE, true, t, Some(Lang::En), true);
         assert_eq!(o.actions[1], Action::Type("привіт".into()));
+    }
+
+    fn key(e: &mut Engine, vk: u8, lang: Lang, t: &mut u64) -> Output {
+        *t += 50;
+        e.on_key(vk, true, *t, Some(lang), true)
+    }
+
+    /// Pause after a fix that changed the letters too gives back what was typed, and the
+    /// exception is that word, not the corrected one.
+    #[test]
+    fn pause_undoes_a_spelling_fix_as_typed() {
+        let s = Settings { module_spelling: true, ..Settings::default() };
+        for (typed, lang) in [("ghdbtn", Lang::En), ("првиет", Lang::Ru), ("вообщем", Lang::Ru)] {
+            let mut e = Engine::new(Detector::new(), s.clone());
+            let mut t = 0;
+            typ(&mut e, typed, lang, &mut t);
+            assert!(space(&mut e, lang, &mut t).swallow);
+            let o = key(&mut e, VK_PAUSE, Lang::Ru, &mut t);
+            assert_eq!(o.actions[1], Action::Type(format!("{typed} ")));
+            assert_eq!(o.actions.last(), Some(&Action::AddException(typed.into())));
+            assert_eq!(e.detector.never_switch, HashSet::from([typed.to_string()]));
+        }
+    }
+
+    /// Only the capital letter was fixed: Pause converts the word as usual.
+    #[test]
+    fn pause_after_a_capital_converts() {
+        let mut e = Engine::new(Detector::new(), Settings::default());
+        let mut t = 0;
+        enter(&mut e, Lang::Ru, &mut t);
+        typ(&mut e, "как", Lang::Ru, &mut t);
+        assert!(space(&mut e, Lang::Ru, &mut t).swallow);
+        let o = key(&mut e, VK_PAUSE, Lang::Ru, &mut t);
+        assert_eq!(o.actions[1], Action::Type("Rfr ".into()));
+        assert!(e.detector.never_switch.is_empty());
+    }
+
+    /// The word was edited after its fix: the old "as typed" keys mean nothing any more.
+    #[test]
+    fn edited_after_a_fix() {
+        let s = Settings { module_spelling: true, undo_backspace: false, ..Settings::default() };
+        let mut e = Engine::new(Detector::new(), s);
+        let mut t = 0;
+        typ(&mut e, "првиет", Lang::Ru, &mut t);
+        space(&mut e, Lang::Ru, &mut t);
+        key(&mut e, VK_BACK, Lang::Ru, &mut t);
+        typ(&mut e, "ы", Lang::Ru, &mut t);
+        space(&mut e, Lang::Ru, &mut t);
+        let o = key(&mut e, VK_PAUSE, Lang::Ru, &mut t);
+        assert_eq!(o.actions[1], Action::Type("ghbdtns ".into()));
+    }
+
+    /// "word w" + 3 Backspaces + "d": the d belongs to "wor", it is no word of its own.
+    #[test]
+    fn typing_on_after_backspacing_into_the_previous_word() {
+        let mut e = Engine::new(Detector::new(), Settings::default());
+        let mut t = 0;
+        typ(&mut e, "word", Lang::En, &mut t);
+        space(&mut e, Lang::En, &mut t);
+        typ(&mut e, "w", Lang::En, &mut t);
+        for _ in 0..3 {
+            key(&mut e, VK_BACK, Lang::En, &mut t);
+        }
+        typ(&mut e, "d", Lang::En, &mut t);
+        assert!(!space(&mut e, Lang::En, &mut t).swallow);
+        // only the new word deleted: the next one is whole and is fixed
+        typ(&mut e, "w", Lang::En, &mut t);
+        key(&mut e, VK_BACK, Lang::En, &mut t);
+        typ(&mut e, "ghbdtn", Lang::En, &mut t);
+        assert!(space(&mut e, Lang::En, &mut t).swallow);
+    }
+
+    #[test]
+    fn a_letter_after_a_digit_is_no_word() {
+        let mut e = Engine::new(Detector::new(), Settings::default());
+        let mut t = 0;
+        for (digit, letter) in [(b'3', "d"), (b'7', "z"), (0x65, "c")] {
+            key(&mut e, digit, Lang::En, &mut t);
+            typ(&mut e, letter, Lang::En, &mut t);
+            assert!(!space(&mut e, Lang::En, &mut t).swallow, "{letter}");
+        }
+        // "10vby" is «10мин», and a letter after a bracket is a word
+        key(&mut e, b'0', Lang::En, &mut t);
+        typ(&mut e, "vby", Lang::En, &mut t);
+        assert!(space(&mut e, Lang::En, &mut t).swallow);
+        t += 2000;
+        e.on_key(VK_LSHIFT, true, t, Some(Lang::En), true);
+        key(&mut e, b'9', Lang::En, &mut t);
+        e.on_key(VK_LSHIFT, false, t, Some(Lang::En), true);
+        typ(&mut e, "d", Lang::En, &mut t);
+        assert!(space(&mut e, Lang::En, &mut t).swallow);
+    }
+
+    /// Pasting or moving with Ctrl: whether a sentence starts here is not known any more.
+    #[test]
+    fn no_capital_after_paste_or_altgr() {
+        for (modifier, vk) in [(VK_LCONTROL, b'V'), (VK_RMENU, b'U')] {
+            let mut e = Engine::new(Detector::new(), Settings::default());
+            let mut t = 0;
+            enter(&mut e, Lang::Ru, &mut t);
+            key(&mut e, modifier, Lang::Ru, &mut t);
+            key(&mut e, vk, Lang::Ru, &mut t);
+            e.on_key(modifier, false, t, Some(Lang::Ru), true);
+            typ(&mut e, "как", Lang::Ru, &mut t);
+            assert!(!space(&mut e, Lang::Ru, &mut t).swallow);
+        }
+        // Win+Space only switches the layout
+        let mut e = Engine::new(Detector::new(), Settings::default());
+        let mut t = 0;
+        enter(&mut e, Lang::En, &mut t);
+        key(&mut e, VK_LWIN, Lang::En, &mut t);
+        key(&mut e, VK_SPACE, Lang::En, &mut t);
+        e.on_key(VK_LWIN, false, t, Some(Lang::En), true);
+        typ(&mut e, "как", Lang::Ru, &mut t);
+        assert!(space(&mut e, Lang::Ru, &mut t).swallow);
+    }
+
+    #[test]
+    fn exceptions_get_no_capital() {
+        let mut e = Engine::new(Detector::new(), Settings::default());
+        e.detector.never_switch.insert("git".into());
+        let mut t = 0;
+        enter(&mut e, Lang::En, &mut t);
+        typ(&mut e, "git", Lang::En, &mut t);
+        assert!(!space(&mut e, Lang::En, &mut t).swallow);
+    }
+
+    #[test]
+    fn text_module_off_keeps_the_space() {
+        let mut e = Engine::new(Detector::new(), Settings { module_text: false, ..Settings::default() });
+        let mut t = 0;
+        typ(&mut e, "ура", Lang::Ru, &mut t);
+        space(&mut e, Lang::Ru, &mut t);
+        e.on_key(VK_LSHIFT, true, t, Some(Lang::Ru), true);
+        assert!(!key(&mut e, b'1', Lang::Ru, &mut t).swallow);
+    }
+
+    #[test]
+    fn held_caps_lock_toggles_once() {
+        let mut e = Engine::new(Detector::new(), Settings::default());
+        let mut t = 0;
+        for _ in 0..4 {
+            key(&mut e, VK_CAPITAL, Lang::En, &mut t);
+        }
+        assert!(e.caps);
+        e.on_key(VK_CAPITAL, false, t, Some(Lang::En), true);
+        key(&mut e, VK_CAPITAL, Lang::En, &mut t);
+        assert!(!e.caps);
+    }
+
+    #[test]
+    fn caps_lock_as_a_hotkey() {
+        let hotkey_convert_word = crate::config::Hotkey::parse("CapsLock").unwrap();
+        let mut e = Engine::new(Detector::new(), Settings { hotkey_convert_word, ..Settings::default() });
+        let mut t = 0;
+        typ(&mut e, "ghbdtn", Lang::En, &mut t);
+        let o = key(&mut e, VK_CAPITAL, Lang::En, &mut t);
+        assert!(o.swallow && o.actions.contains(&Action::Type("привет".into())));
+        assert!(!e.caps); // swallowed: Windows does not toggle it
     }
 }
