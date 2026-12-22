@@ -79,10 +79,12 @@ pub(super) fn on_focus(hwnd: HWND, id_object: i32, id_child: i32) {
     let quick =
         if id_object == OBJID_CLIENT && id_child == CHILDID_SELF as i32 { password::win32_edit(hwnd) } else { None };
     let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let fg = unsafe { GetForegroundWindow() };
     let now = unsafe { GetTickCount64() };
     with_app(|app| {
         app.password_seq += 1;
         app.password_root = root;
+        app.password_fg = fg;
         app.password = match quick {
             Some(true) => Password::Yes,
             Some(false) => Password::No,
@@ -109,15 +111,16 @@ pub(super) fn set_foreground(fg: HWND) {
         if fg != app.last_fg {
             app.last_fg = fg;
             app.engine.reset();
-            if app.password_root != fg {
-                // No focus event from this window yet: the style of its focused control
-                // is all we know (the focus event usually follows right away).
-                let pw =
-                    app.engine.settings.skip_passwords && password::win32_edit(sys::focus_target(fg).0) == Some(true);
-                app.password = if pw { Password::Yes } else { Password::No };
-                app.password_root = fg;
-            }
         }
+        // Not only when `last_fg` changes here: the keyboard hook may have seen the window first.
+        if app.password_root != fg && app.password_fg != fg {
+            // No focus event from this window yet: the style of its focused control
+            // is all we know (the focus event usually follows right away).
+            let pw = app.engine.settings.skip_passwords && password::win32_edit(sys::focus_target(fg).0) == Some(true);
+            app.password = if pw { Password::Yes } else { Password::No };
+            app.password_root = fg;
+        }
+        app.password_fg = fg;
         let rule = exe.as_deref().map_or(AppRule::Normal, |n| app.engine.settings.app_rule(n));
         if fg != app.rules_fg {
             apply_rules(app, fg, exe.as_deref(), rule);
@@ -165,6 +168,7 @@ pub(super) fn handle_key(vk: u8, down: bool) -> bool {
         let now = unsafe { GetTickCount64() };
         if now < app.suspended_until {
             app.engine.reset();
+            app.engine.track_caps(vk, down);
             return None;
         }
         let fg = unsafe { GetForegroundWindow() };
@@ -183,6 +187,7 @@ pub(super) fn handle_key(vk: u8, down: bool) -> bool {
         if app.fg_rule == AppRule::Off {
             // "Off" for this program: not even hotkeys.
             app.engine.reset();
+            app.engine.track_caps(vk, down);
             return None;
         }
         let hkl = sys::current_hkl(fg);
@@ -208,7 +213,11 @@ pub(super) fn handle_key(vk: u8, down: bool) -> bool {
             let mut out = app.engine.on_key(vk, down, now, layout, false);
             app.engine.reset();
             out.actions.retain(|a| matches!(a, Action::ToggleAuto));
-            out.swallow &= !out.actions.is_empty();
+            if out.swallow && out.actions.is_empty() {
+                // A hotkey that does nothing here: the key goes to the program (CapsLock toggles).
+                out.swallow = false;
+                app.engine.track_caps(vk, down);
+            }
             return Some((out, app.hwnd));
         }
         let checking = skip && matches!(app.password, Password::Checking(_, until) if now < until);

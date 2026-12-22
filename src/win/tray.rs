@@ -157,7 +157,31 @@ pub(super) fn set_auto(on: bool) {
     sys::save_setting("enabled", if on { "true" } else { "false" });
 }
 
+/// Do the files say something else than what we work with? Our own writes (a learned word,
+/// the on/off switch) change the files too, but reloading then would drop the word being typed.
+pub(super) fn files_changed() -> bool {
+    let stamp = sys::files_stamp();
+    if with_app(|app| app.files_stamp == stamp).unwrap_or(true) {
+        return false;
+    }
+    let (settings, _) = sys::load_settings();
+    let (exceptions, always) = (sys::load_exceptions(), sys::load_always());
+    with_app(|app| {
+        let d = &app.engine.detector;
+        let same = d.never_switch == exceptions
+            && d.always_switch == always
+            && app.engine.settings.to_text() == settings.to_text();
+        if same {
+            app.files_stamp = stamp;
+        }
+        !same
+    })
+    .unwrap_or(false)
+}
+
 pub(super) fn reload() -> Vec<String> {
+    // Taken before reading: a file changed meanwhile is read again on the next tick.
+    let stamp = sys::files_stamp();
     let (settings, warnings) = sys::load_settings();
     log::info!("settings reloaded ({} warnings)", warnings.len());
     i18n::set(i18n::resolve(&settings.language));
@@ -171,7 +195,7 @@ pub(super) fn reload() -> Vec<String> {
         app.engine.detector.always_switch = always;
         app.engine.settings = settings;
         app.last_fg = null_mut();
-        app.files_stamp = sys::files_stamp();
+        app.files_stamp = stamp;
         unsafe { update_tray(app, true, false) };
     });
     init_layouts();

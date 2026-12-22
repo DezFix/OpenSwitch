@@ -223,17 +223,40 @@ pub fn update_always(word: &str, code: Option<&str>) {
 }
 
 pub fn append_exception(word: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(exceptions_path()) {
-        let _ = write!(f, "{word}\r\n");
+    if let Err(e) = append_line(&exceptions_path(), word) {
+        log::error!("could not write exceptions.txt: {e}");
     }
 }
 
+/// Add a line to a text file, also when its last line has no line break (edited by hand).
+fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new().create(true).read(true).append(true).open(path)?;
+    let mut last = *b"\n";
+    if f.metadata()?.len() > 0 {
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+    }
+    let sep = if last == *b"\n" { "" } else { "\r\n" };
+    f.write_all(format!("{sep}{line}\r\n").as_bytes())
+}
+
 pub fn save_setting(key: &str, value: &str) {
-    let p = settings_path();
-    let text = std::fs::read_to_string(&p).unwrap_or_else(|_| DEFAULT_FILE.to_string());
+    if let Err(e) = set_in_file(&settings_path(), key, value) {
+        log::error!("could not save '{key}' to settings.ini: {e}");
+    }
+}
+
+/// Change one value in a settings file. A file that is there but cannot be read (busy, not
+/// UTF-8) is left as it is: writing the defaults over it would lose all settings.
+fn set_in_file(path: &Path, key: &str, value: &str) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => DEFAULT_FILE.to_string(),
+        Err(e) => return Err(e),
+    };
     let new = Settings::set_in_text(&text.replace("\r\n", "\n"), key, value);
-    let _ = std::fs::write(&p, new.replace('\n', "\r\n"));
+    std::fs::write(path, new.replace('\n', "\r\n"))
 }
 
 /// Write all settings files into one file (`path`).
@@ -725,6 +748,29 @@ pub fn press_system_toggle() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_edited_by_hand_survive() {
+        let dir = std::env::temp_dir().join(format!("openswitch-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // the last line has no line break: the new word gets a line of its own
+        let words = dir.join("exceptions.txt");
+        std::fs::write(&words, "git").unwrap();
+        append_line(&words, "ctx").unwrap();
+        append_line(&words, "foo").unwrap();
+        assert_eq!(std::fs::read_to_string(&words).unwrap(), "git\r\nctx\r\nfoo\r\n");
+        // not UTF-8 (saved as ANSI): not replaced with the defaults
+        let ini = dir.join("settings.ini");
+        let ansi = b"# \xcd\xe0\r\ntheme = dark\r\n";
+        std::fs::write(&ini, ansi).unwrap();
+        assert!(set_in_file(&ini, "enabled", "false").is_err());
+        assert_eq!(std::fs::read(&ini).unwrap(), ansi);
+        // a missing file is made from the defaults
+        std::fs::remove_file(&ini).unwrap();
+        set_in_file(&ini, "enabled", "false").unwrap();
+        assert!(!Settings::parse(&std::fs::read_to_string(&ini).unwrap()).0.enabled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn own_words_encrypted() {

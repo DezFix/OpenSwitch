@@ -131,6 +131,8 @@ struct SettingsApp {
     /// Words learned from manual fixes (always.txt).
     always: Vec<String>,
     saved_always: Vec<String>,
+    /// Modification times of the files when they were last read or written.
+    files_stamp: [Option<std::time::SystemTime>; 3],
     new_always: String,
     autostart: bool,
     search: String,
@@ -170,6 +172,7 @@ struct SettingsApp {
 
 impl SettingsApp {
     fn new() -> Self {
+        let files_stamp = sys::files_stamp();
         let (s, _) = sys::load_settings();
         let words = load_words();
         let always = sys::always_lines();
@@ -179,6 +182,7 @@ impl SettingsApp {
             saved_words: words.clone(),
             words,
             saved_always: always.clone(),
+            files_stamp,
             always,
             new_always: String::new(),
             autostart: sys::startup_enabled(),
@@ -215,6 +219,7 @@ impl SettingsApp {
 
     /// Re-read the files (the tray menu or a text editor may have changed them).
     fn reload_from_disk(&mut self) {
+        self.files_stamp = sys::files_stamp();
         let (s, _) = sys::load_settings();
         self.saved = s.clone();
         self.s = s;
@@ -271,6 +276,7 @@ impl SettingsApp {
             Ok(()) => {
                 self.saved = self.s.clone();
                 self.saved_words = self.words.clone();
+                self.saved_always = self.always.clone();
                 self.tray_running = sys::notify_reload();
                 self.status = Some((t("Changes applied").into(), true, Instant::now()));
             }
@@ -279,6 +285,7 @@ impl SettingsApp {
                 // Keep the edits; retry on the next change.
                 self.saved = self.s.clone();
                 self.saved_words = self.words.clone();
+                self.saved_always = self.always.clone();
                 self.status = Some((i18n::f("Could not save: {}", &[&e]), false, Instant::now()));
             }
         }
@@ -935,7 +942,12 @@ impl SettingsApp {
                 let b = egui::Button::new(if armed { RichText::new(text).color(RED) } else { RichText::new(text) });
                 if ui.add(b).clicked() {
                     if armed {
-                        self.s = Settings::default();
+                        // Tied to this computer, not preferences (the administrator task exists).
+                        self.s = Settings {
+                            run_as_admin: self.s.run_as_admin,
+                            setup_done: self.s.setup_done,
+                            ..Settings::default()
+                        };
                         self.confirm_reset = None;
                     } else {
                         self.confirm_reset = Some(Instant::now());
@@ -1075,6 +1087,12 @@ impl eframe::App for SettingsApp {
         if self.tray_checked.elapsed() > Duration::from_secs(2) {
             self.tray_checked = Instant::now();
             self.tray_running = !sys::tray_window().is_null();
+            // The tray app changed a file while this window is in front (a hotkey, a learned
+            // word from "Try it here"): saving the old state would undo that.
+            let busy = self.recording.is_some() || self.admin_job.is_some();
+            if !busy && !self.dirty() && self.files_stamp != sys::files_stamp() {
+                self.reload_from_disk();
+            }
         }
         ctx.request_repaint_after(Duration::from_secs(2));
 
