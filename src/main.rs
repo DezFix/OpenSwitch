@@ -13,6 +13,8 @@ mod admin;
 mod clipboard;
 #[cfg(windows)]
 mod history;
+#[cfg(windows)]
+mod icons;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod logging;
 #[cfg(windows)]

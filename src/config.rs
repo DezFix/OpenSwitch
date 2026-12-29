@@ -206,6 +206,60 @@ pub struct Settings {
     pub apps_remember: HashSet<String>,
     /// Layouts (codes like RU, UA) words are never switched *to* automatically.
     pub disabled_layouts: HashSet<String>,
+    /// The two layouts to switch between (or all of them).
+    pub layout_pair: LayoutPair,
+}
+
+/// Layout codes OpenSwitch knows (see `sys::layout_code`).
+pub const LAYOUT_CODES: [&str; 4] = ["EN", "RU", "UA", "BY"];
+
+/// Which of the installed layouts take part in switching (`layout_pair`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LayoutPair {
+    /// Not chosen yet: all of them, and the user is asked once when there are more than two.
+    #[default]
+    Unset,
+    All,
+    /// Only these two (codes).
+    Only(String, String),
+}
+
+impl LayoutPair {
+    fn parse(v: &str) -> Option<LayoutPair> {
+        if v.trim().is_empty() {
+            return Some(LayoutPair::Unset);
+        }
+        if v.trim().eq_ignore_ascii_case("all") {
+            return Some(LayoutPair::All);
+        }
+        let codes: Vec<String> = v.split([',', ';']).map(|x| x.trim().to_uppercase()).collect();
+        match &codes[..] {
+            [a, b] if a != b && codes.iter().all(|c| LAYOUT_CODES.contains(&c.as_str())) => {
+                Some(LayoutPair::Only(a.clone(), b.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The pair to keep to, if both its layouts are among the installed ones.
+    pub fn in_force(&self, installed: &[&str]) -> Option<(&str, &str)> {
+        match self {
+            LayoutPair::Only(a, b) if installed.contains(&a.as_str()) && installed.contains(&b.as_str()) => {
+                Some((a, b))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for LayoutPair {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            LayoutPair::Unset => Ok(()),
+            LayoutPair::All => f.write_str("all"),
+            LayoutPair::Only(a, b) => write!(f, "{a}, {b}"),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -243,6 +297,7 @@ impl Default for Settings {
             apps_english: HashSet::new(),
             apps_remember: HashSet::new(),
             disabled_layouts: HashSet::new(),
+            layout_pair: LayoutPair::Unset,
         }
     }
 }
@@ -389,6 +444,10 @@ hotkey_convert_selection = Shift+Pause
 # Включить/выключить автоисправления (горячие клавиши работают всегда)
 hotkey_toggle_auto = Alt+Pause
 
+# Между какими раскладками переключать: две через запятую (EN, RU, UA, BY), например EN, RU,
+# или all (все). Пусто: ещё не выбрано, работают все.
+layout_pair =
+
 # Раскладки, на которые не переключать автоматически (коды через запятую: EN, RU, UA, BY)
 disabled_layouts =
 
@@ -512,6 +571,7 @@ impl Settings {
                 "hotkey_convert_word" => Hotkey::parse(v).map(|h| s.hotkey_convert_word = h).is_some(),
                 "hotkey_convert_selection" => Hotkey::parse(v).map(|h| s.hotkey_convert_selection = h).is_some(),
                 "hotkey_toggle_auto" => Hotkey::parse(v).map(|h| s.hotkey_toggle_auto = h).is_some(),
+                "layout_pair" => LayoutPair::parse(v).map(|p| s.layout_pair = p).is_some(),
                 "disabled_layouts" => {
                     s.disabled_layouts =
                         v.split([',', ';']).map(|x| x.trim().to_uppercase()).filter(|x| !x.is_empty()).collect();
@@ -625,6 +685,7 @@ impl Settings {
             ("apps_off", sorted_list(&self.apps_off)),
             ("apps_english", sorted_list(&self.apps_english)),
             ("apps_remember", sorted_list(&self.apps_remember)),
+            ("layout_pair", self.layout_pair.to_string()),
             ("disabled_layouts", {
                 let mut d: Vec<&str> = self.disabled_layouts.iter().map(|s| s.as_str()).collect();
                 d.sort();
@@ -693,6 +754,27 @@ mod tests {
         assert_eq!(Settings::parse(&uk).0.language, "uk");
         let bad = Settings::set_in_text(DEFAULT_FILE, "language", "de");
         assert!(!Settings::parse(&bad).1.is_empty());
+    }
+
+    #[test]
+    fn layout_pair() {
+        let pair = |v: &str| Settings::parse(&format!("layout_pair = {v}"));
+        let en_ru = LayoutPair::Only("EN".into(), "RU".into());
+        assert_eq!(pair("en, ru").0.layout_pair, en_ru);
+        assert_eq!(pair("ALL").0.layout_pair, LayoutPair::All);
+        assert_eq!(pair("").0.layout_pair, LayoutPair::Unset);
+        assert!(pair("").1.is_empty());
+        for bad in ["EN", "EN, EN", "EN, DE", "EN, RU, UA"] {
+            let (s, w) = pair(bad);
+            assert_eq!((s.layout_pair, w.len()), (LayoutPair::Unset, 1), "{bad}");
+        }
+        for p in [en_ru.clone(), LayoutPair::All, LayoutPair::Unset] {
+            let s = Settings { layout_pair: p.clone(), ..Settings::default() };
+            assert_eq!(Settings::parse(&s.to_text()).0.layout_pair, p);
+        }
+        assert_eq!(en_ru.in_force(&["EN", "UA", "RU"]), Some(("EN", "RU")));
+        assert_eq!(en_ru.in_force(&["EN", "UA"]), None); // Russian was removed from Windows
+        assert_eq!(LayoutPair::All.in_force(&["EN", "RU"]), None);
     }
 
     #[test]

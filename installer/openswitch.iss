@@ -63,6 +63,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 Source: "..\README.md"; DestDir: "{app}"
 Source: "..\README.ru.md"; DestDir: "{app}"
 Source: "..\data\LEXICON-LICENSES.txt"; DestDir: "{app}"
+Source: "..\assets\icons\LUCIDE-LICENSE.txt"; DestDir: "{app}"
 
 [Icons]
 Name: "{group}\OpenSwitch"; Filename: "{app}\openswitch.exe"

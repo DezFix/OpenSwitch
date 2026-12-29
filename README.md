@@ -85,4 +85,4 @@ OpenSwitch is free and has no ads. If you find it useful, you can support it on 
 
 ## License
 
-[GPL-3.0 or later](LICENSE). Frequency dictionaries: [wordfreq](https://github.com/rspeer/wordfreq) (CC BY-SA 4.0). Licenses of the spelling dictionaries: [LEXICON-LICENSES.txt](data/LEXICON-LICENSES.txt).
+[GPL-3.0 or later](LICENSE). Frequency dictionaries: [wordfreq](https://github.com/rspeer/wordfreq) (CC BY-SA 4.0). Licenses of the spelling dictionaries: [LEXICON-LICENSES.txt](data/LEXICON-LICENSES.txt). Icons: [Lucide](https://lucide.dev) ([ISC](assets/icons/LUCIDE-LICENSE.txt)).

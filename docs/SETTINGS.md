@@ -17,7 +17,9 @@ The modules are independent: turn on only what you need.
 ### Layout
 
 - **How boldly to fix:** cautious makes fewer mistakes, bold fixes more words. The exact number is in **Fine tuning**.
-- **Switch between these layouts:** words are never moved automatically to a layout you turned off. **Pause** still can.
+- **Switch between:** shown when Windows has three or more layouts.
+  - **Two layouts:** automatic fixes, **Pause** and double Shift use only the pair you choose. If a window ends up in another layout, OpenSwitch goes back to the pair: from Ukrainian to Russian with the pair English and Russian.
+  - **All layouts:** all of them take part. Words are never moved automatically to a layout you turned off, but **Pause** still can.
 - After you switch the layout yourself, the first word is fixed only when it is clearly wrong. This way an English word in the middle of Russian text stays as it is.
 
 ### Text
@@ -95,9 +97,10 @@ Uninstalling closes OpenSwitch and removes it from startup, including the admini
 
 ## Layouts
 
-- English, Russian, Ukrainian and Belarusian work, any number of them at once. Other layouts do not take part in switching.
+- English, Russian, Ukrainian and Belarusian work, all at once or a pair you choose. Other layouts do not take part in switching.
 - The language of a layout is found by its letters. A Russian keyboard added to the Ukrainian language in Windows counts as Russian. Modified layouts work too.
 - Between Russian and Ukrainian, `привыт` → `привіт` and `місль` → `мысль` are fixed. Real words of either language are left alone.
 - A word typed in the English layout that exists in both languages goes to the layout you used last.
 - Without a Russian layout, Russian words typed in the Ukrainian one are left alone.
+- To type in a layout outside the pair for a while, turn automatic fixes off with a click on the tray icon. In password fields and in programs with the **Off completely** rule the layout is left alone.
 - Belarusian uses the Russian dictionary for now.
