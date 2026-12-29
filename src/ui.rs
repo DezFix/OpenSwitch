@@ -9,13 +9,19 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Color32, RichText, Sense};
-use openswitch::config::{is_hotkey_key, AppRule, Hotkey, Settings, SENSITIVITY_PRESETS, THEMES, VK_CANCEL, VK_PAUSE};
+use eframe::egui::{self, Align, Color32, Rect, RichText, Sense};
+use openswitch::config::{
+    is_hotkey_key, AppRule, Hotkey, LayoutPair, Settings, SENSITIVITY_PRESETS, THEMES, VK_CANCEL, VK_PAUSE,
+};
 use openswitch::i18n::{self, t, Lang};
 
 use crate::admin::{self, Failure};
+use crate::icons::{self, Icon};
+use crate::sys::KO_FI;
 use crate::{logging, sys};
 
+/// Argument after `--settings`: open the layouts and ask which two to use.
+pub const CHOOSE_LAYOUTS: &str = "--layouts";
 const SIDEBAR_WIDTH: f32 = 190.0;
 /// Menu item highlighted after a click while the page scrolls there.
 const JUMP_MS: u64 = 700;
@@ -58,10 +64,24 @@ impl Section {
             Section::About => t("About"),
         }
     }
+
+    fn icon(self) -> Icon {
+        match self {
+            Section::General => Icon::Settings,
+            Section::Layout => Icon::Keyboard,
+            Section::Text => Icon::Type,
+            Section::Spelling => Icon::SpellCheck,
+            Section::Hotkeys => Icon::Command,
+            Section::Programs => Icon::AppWindow,
+            Section::Words => Icon::Book,
+            Section::About => Icon::Info,
+        }
+    }
 }
 
 /// The hotkeys edited in the window, in display order.
 const HOTKEYS: [&str; 3] = ["Fix the last word", "Fix selected text", "Turn automatic fixes on/off"];
+const HOTKEY_ICONS: [Icon; 3] = [Icon::Wand, Icon::TextSelect, Icon::Toggle];
 
 fn hotkey_mut(s: &mut Settings, i: usize) -> &mut Hotkey {
     match i {
@@ -110,12 +130,17 @@ impl Page {
             if !self.tops.is_empty() {
                 ui.add_space(22.0);
             }
-            let r = ui.label(RichText::new(self.section.title()).strong().size(19.0));
+            let r = ui
+                .horizontal(|ui| {
+                    icons::show(ui, self.section.icon(), 22.0, accent(ui));
+                    ui.label(RichText::new(self.section.title()).strong().size(19.0));
+                })
+                .response;
             if self.jump == Some(self.section) {
                 ui.scroll_to_rect(r.rect.expand(10.0), Some(Align::TOP));
             }
             self.tops.push((self.section, r.rect.top()));
-            ui.separator();
+            ui.add_space(4.0);
         }
         true
     }
@@ -146,6 +171,12 @@ struct SettingsApp {
     running: Vec<String>,
     /// Codes of the installed layouts OpenSwitch can switch between (EN, RU, UA, BY).
     layout_codes: Vec<&'static str>,
+    /// The two layouts picked in the lists (saved once both are chosen).
+    pair_pick: PairPick,
+    /// Opened to ask for the pair: frames left until the page scrolls to it, and "all" is
+    /// saved when the window closes without a choice.
+    ask_layouts: bool,
+    scroll_to_layouts: u8,
     test_text: String,
     status: Option<(String, bool, Instant)>,
     /// Index into HOTKEYS of the hotkey being recorded.
@@ -194,6 +225,9 @@ impl SettingsApp {
             new_word: String::new(),
             running: sys::window_exes(),
             layout_codes: sys::layout_codes(),
+            pair_pick: PairPick::default(),
+            ask_layouts: std::env::args().any(|a| a == CHOOSE_LAYOUTS),
+            scroll_to_layouts: if std::env::args().any(|a| a == CHOOSE_LAYOUTS) { 3 } else { 0 },
             test_text: String::new(),
             status: None,
             recording: None,
@@ -363,11 +397,11 @@ impl SettingsApp {
             t("Off: nothing is fixed by itself, hotkeys still work. Also: click the tray icon or press the hotkey."),
         );
         if p.row(ui, &[label, hint, "pause", "off"]) {
-            module_row(ui, label, hint, &mut self.s.enabled);
+            module_row(ui, Icon::Zap, label, hint, None, &mut self.s.enabled);
         }
         let label = t("Window theme");
         if p.row(ui, &[label, t("Light"), t("Dark"), "theme"]) {
-            setting_row(ui, label, None, |ui| {
+            setting_row(ui, Icon::Palette, label, None, |ui| {
                 egui::ComboBox::from_id_salt("theme").selected_text(theme_label(&self.s.theme)).width(200.0).show_ui(
                     ui,
                     |ui| {
@@ -380,7 +414,7 @@ impl SettingsApp {
         }
         let label = t("Interface language");
         if p.row(ui, &[label, "language"]) {
-            setting_row(ui, label, None, |ui| {
+            setting_row(ui, Icon::Languages, label, None, |ui| {
                 egui::ComboBox::from_id_salt("language")
                     .selected_text(language_label(&self.s.language))
                     .width(200.0)
@@ -399,9 +433,11 @@ impl SettingsApp {
             if self.s.run_as_admin {
                 // The administrator task starts it at logon.
                 let hint = t("With administrator rights, through the Task Scheduler");
-                setting_row(ui, label, Some(hint), |ui| ui.add_enabled_ui(false, |ui| toggle(ui, &mut true)));
+                setting_row(ui, Icon::Power, label, Some(hint), |ui| {
+                    ui.add_enabled_ui(false, |ui| toggle(ui, &mut true))
+                });
             } else {
-                setting_row(ui, label, None, |ui| {
+                setting_row(ui, Icon::Power, label, None, |ui| {
                     if toggle(ui, &mut self.autostart).changed() {
                         sys::set_startup(self.autostart);
                     }
@@ -414,7 +450,7 @@ impl SettingsApp {
             t("Needed to fix typing in programs started as administrator. Windows asks for permission once, then OpenSwitch starts with Windows without asking."),
         );
         if p.row(ui, &[label, hint, "admin", "UAC"]) {
-            setting_row(ui, label, Some(hint), |ui| {
+            setting_row(ui, Icon::Shield, label, Some(hint), |ui| {
                 if self.admin_job.is_some() {
                     ui.spinner();
                 } else {
@@ -428,20 +464,19 @@ impl SettingsApp {
 
         let (label, hint) = (t("Undo a fix with Backspace"), t("Backspace right after a fix brings the word back"));
         if p.row(ui, &[label, hint]) {
-            setting_row(ui, label, Some(hint), |ui| toggle(ui, &mut self.s.undo_backspace));
+            setting_row(ui, Icon::Undo, label, Some(hint), |ui| toggle(ui, &mut self.s.undo_backspace));
         }
 
         let (label, hint) = (t("Sound when a word is fixed"), t("A short quiet click after an automatic fix"));
         if p.row(ui, &[label, hint, "sound"]) {
-            setting_row(ui, label, Some(hint), |ui| toggle(ui, &mut self.s.sound));
+            setting_row(ui, Icon::Volume, label, Some(hint), |ui| toggle(ui, &mut self.s.sound));
         }
 
         let (label, hint) = (t("Try it here"), t("Type «ghbdtn» and a space, it should become «привет»"));
         if p.row(ui, &[label, hint]) {
-            ui.add_space(6.0);
-            ui.label(label);
-            ui.label(RichText::new(hint).small().weak());
-            ui.add(egui::TextEdit::multiline(&mut self.test_text).desired_rows(2).desired_width(f32::INFINITY));
+            block(ui, Icon::Pencil, label, &[hint], |ui| {
+                ui.add(egui::TextEdit::multiline(&mut self.test_text).desired_rows(2).desired_width(f32::INFINITY));
+            });
         }
     }
 
@@ -452,7 +487,7 @@ impl SettingsApp {
             t("Fixes words typed in the wrong layout and switches the layout. Hotkeys and double Shift belong to it too."),
         );
         if p.row(ui, &[label, hint]) {
-            module_row(ui, label, hint, &mut self.s.module_layout);
+            module_row(ui, Icon::Keyboard, label, hint, Some(("ghbdtn", "привет")), &mut self.s.module_layout);
         }
         if !self.s.module_layout {
             return;
@@ -461,12 +496,12 @@ impl SettingsApp {
         let (label, hint) =
             (t("Fix the layout automatically"), t("A word typed in the wrong layout is fixed after Space"));
         if p.row(ui, &[label, hint]) {
-            setting_row(ui, label, Some(hint), |ui| toggle(ui, &mut self.s.auto_switch));
+            setting_row(ui, Icon::Wand, label, Some(hint), |ui| toggle(ui, &mut self.s.auto_switch));
         }
 
         let (label, hint) = (t("How boldly to fix"), t("Cautious: fewer mistakes, bold: fixes more words"));
         if p.row(ui, &[label, hint, t("Sensitivity")]) {
-            setting_row(ui, label, Some(hint), |ui| {
+            setting_row(ui, Icon::Gauge, label, Some(hint), |ui| {
                 ui.add_enabled_ui(self.s.auto_switch, |ui| {
                     // right-to-left layout: last preset first
                     for (value, key) in SENSITIVITY_PRESETS.iter().rev() {
@@ -479,60 +514,32 @@ impl SettingsApp {
             });
         }
 
-        let label = t("Switch between these layouts");
-        let hint = t("Turn a layout off and words are never switched to it automatically (Pause still can).");
-        let names: Vec<String> = self.layout_codes.iter().map(|c| layout_name(c)).collect();
-        let mut texts: Vec<&str> = vec![label, hint, t("Layouts"), "EN", "RU", "UA", "BY"];
-        texts.extend(names.iter().map(|s| s.as_str()));
-        if p.row(ui, &texts) {
-            ui.add_space(8.0);
-            ui.label(label);
-            ui.label(RichText::new(hint).small().weak());
-            if self.layout_codes.len() < 2 {
-                ui.add_space(4.0);
-                ui.colored_label(
-                    RED,
-                    t("Windows has fewer than two layouts OpenSwitch knows (English, Russian, Ukrainian, Belarusian). Add one in Windows settings → Time and language → Language."),
-                );
-            }
-            for (code, name) in self.layout_codes.clone().into_iter().zip(names) {
-                setting_row(ui, &name, None, |ui| {
-                    let mut on = !self.s.disabled_layouts.contains(code);
-                    if toggle(ui, &mut on).changed() {
-                        if on {
-                            self.s.disabled_layouts.remove(code);
-                        } else {
-                            self.s.disabled_layouts.insert(code.to_string());
-                        }
-                    }
-                });
-            }
-        }
+        self.layout_choice(ui, p);
 
         // Fine tuning: folded away normally, shown flat while searching.
         let fine = |this: &mut Self, ui: &mut egui::Ui, p: &mut Page| {
             let label = t("Check the word on Enter too (not only on Space)");
             if p.row(ui, &[label]) {
-                setting_row(ui, label, None, |ui| toggle(ui, &mut this.s.switch_on_enter));
+                setting_row(ui, Icon::Enter, label, None, |ui| toggle(ui, &mut this.s.switch_on_enter));
             }
             let label = t("Fix one-letter words (d — в, z — я, ш — i)");
             if p.row(ui, &[label]) {
-                setting_row(ui, label, None, |ui| toggle(ui, &mut this.s.single_letters));
+                setting_row(ui, Icon::Letter, label, None, |ui| toggle(ui, &mut this.s.single_letters));
             }
             let (label, hint) = (t("Don't touch links, e-mail and code"), t("github.com, readme.md, getValue"));
             if p.row(ui, &[label, hint, "url"]) {
-                setting_row(ui, label, Some(hint), |ui| toggle(ui, &mut this.s.skip_code));
+                setting_row(ui, Icon::Link, label, Some(hint), |ui| toggle(ui, &mut this.s.skip_code));
             }
             let (label, hint) = (
                 t("Be careful after you switch the layout yourself"),
                 t("The first word after a manual switch is fixed only when it is clearly wrong"),
             );
             if p.row(ui, &[label, hint]) {
-                setting_row(ui, label, Some(hint), |ui| toggle(ui, &mut this.s.careful_after_switch));
+                setting_row(ui, Icon::Hand, label, Some(hint), |ui| toggle(ui, &mut this.s.careful_after_switch));
             }
             let label = t("Exact sensitivity");
             if p.row(ui, &[label, t("Sensitivity")]) {
-                setting_row(ui, label, None, |ui| {
+                setting_row(ui, Icon::Sliders, label, None, |ui| {
                     if (this.s.sensitivity - 1.0).abs() > 0.01 && ui.small_button(t("default")).clicked() {
                         this.s.sensitivity = 1.0;
                     }
@@ -550,6 +557,36 @@ impl SettingsApp {
         }
     }
 
+    /// Which layouts take part: a pair from two lists, or all of them with a switch for each.
+    fn layout_choice(&mut self, ui: &mut egui::Ui, p: &mut Page) {
+        let label = t("Switch between");
+        let hint = pair_hint();
+        let names: Vec<String> = self.layout_codes.iter().map(|c| layout_name(c)).collect();
+        let mut texts: Vec<&str> = vec![label, hint, t("Layouts"), "EN", "RU", "UA", "BY"];
+        texts.extend(names.iter().map(|s| s.as_str()));
+        if !p.row(ui, &texts) {
+            return;
+        }
+        pair_block(ui, &mut self.s, &self.layout_codes, &mut self.pair_pick);
+        let more = self.layout_codes.len() > 2;
+        let pair = self.s.layout_pair.in_force(&self.layout_codes).is_some();
+        if (more && self.s.layout_pair == LayoutPair::Unset) || (more && pair) {
+            return;
+        }
+        for (code, name) in self.layout_codes.clone().into_iter().zip(names) {
+            setting_row(ui, Icon::Keyboard, &name, None, |ui| {
+                let mut on = !self.s.disabled_layouts.contains(code);
+                if toggle(ui, &mut on).changed() {
+                    if on {
+                        self.s.disabled_layouts.remove(code);
+                    } else {
+                        self.s.disabled_layouts.insert(code.to_string());
+                    }
+                }
+            });
+        }
+    }
+
     fn text_module(&mut self, ui: &mut egui::Ui, p: &mut Page) {
         p.begin(Section::Text);
         let (label, hint) = (
@@ -557,7 +594,7 @@ impl SettingsApp {
             t("Small fixes by simple rules: capital letters, an accidental CapsLock, a space before a mark."),
         );
         if p.row(ui, &[label, hint]) {
-            module_row(ui, label, hint, &mut self.s.module_text);
+            module_row(ui, Icon::Type, label, hint, Some(("привет , как", "привет, как")), &mut self.s.module_text);
         }
         if !self.s.module_text {
             return;
@@ -565,15 +602,15 @@ impl SettingsApp {
         let (label, hint) =
             (t("Capital letter at the start of a sentence"), t("After . ! ? and Enter; English i becomes I"));
         if p.row(ui, &[label, hint]) {
-            setting_row(ui, label, Some(hint), |ui| toggle(ui, &mut self.s.capitalize));
+            setting_row(ui, Icon::CaseSensitive, label, Some(hint), |ui| toggle(ui, &mut self.s.capitalize));
         }
         let (label, hint) = (t("Remove the space before , . ! ?"), t("«привет , как» becomes «привет, как»"));
         if p.row(ui, &[label, hint]) {
-            setting_row(ui, label, Some(hint), |ui| toggle(ui, &mut self.s.fix_space));
+            setting_row(ui, Icon::Space, label, Some(hint), |ui| toggle(ui, &mut self.s.fix_space));
         }
         let (label, hint) = (t("Fix accidental CapsLock"), t("пРИВЕТ becomes Привет and CapsLock turns off"));
         if p.row(ui, &[label, hint, "caps"]) {
-            setting_row(ui, label, Some(hint), |ui| toggle(ui, &mut self.s.fix_caps));
+            setting_row(ui, Icon::CapsLock, label, Some(hint), |ui| toggle(ui, &mut self.s.fix_caps));
         }
     }
 
@@ -584,14 +621,14 @@ impl SettingsApp {
             t("Fixes typos and common mistakes with built-in dictionaries of every word form: «првиет» becomes «привет», «вообщем» becomes «в общем». Words of the dictionary, names and slang are left alone; only when it is at least 85 % sure."),
         );
         if p.row(ui, &[label, hint, "typo"]) {
-            module_row(ui, label, hint, &mut self.s.module_spelling);
+            module_row(ui, Icon::SpellCheck, label, hint, Some(("првиет", "привет")), &mut self.s.module_spelling);
         }
         if !self.s.module_spelling {
             return;
         }
         let (label, hint) = (t("Learn my words"), t("Words you type often (names, terms, slang) are never fixed and win among several fixes. Only encrypted fingerprints of words are kept on this computer, never the text; nothing is learned in password fields."));
         if p.row(ui, &[label, hint, "dictionary", "privacy"]) {
-            setting_row(ui, label, Some(hint), |ui| {
+            setting_row(ui, Icon::Learn, label, Some(hint), |ui| {
                 ui.horizontal(|ui| {
                     if ui.small_button(t("Forget my words")).clicked() {
                         sys::clear_words();
@@ -618,7 +655,7 @@ impl SettingsApp {
             let hint = (i == 0).then(|| t("Press again to undo"));
             let mut start = false;
             let mut clear = false;
-            setting_row(ui, label, hint, |ui| {
+            setting_row(ui, HOTKEY_ICONS[i], label, hint, |ui| {
                 if self.recording == Some(i) {
                     let text =
                         if self.rec_error { t("This key can't be used, try another") } else { t("Press keys…") };
@@ -650,21 +687,19 @@ impl SettingsApp {
 
         let (label, hint) = (t("Double Shift fixes the last word"), t("Handy on laptops without the Pause key"));
         if p.row(ui, &[label, hint]) {
-            setting_row(ui, label, Some(hint), |ui| toggle(ui, &mut self.s.double_shift));
+            setting_row(ui, Icon::DoubleShift, label, Some(hint), |ui| toggle(ui, &mut self.s.double_shift));
         }
 
-        let label = t("Restore default keys");
-        if p.row(ui, &[label]) {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.button(label).clicked() {
+        let (label, hint) = (t("Restore default keys"), t("Ctrl+Pause works too (Windows calls it Break)."));
+        if p.row(ui, &[label, hint]) {
+            setting_row(ui, Icon::Reset, label, Some(hint), |ui| {
+                if ui.button(t("Reset")).clicked() {
                     let d = Settings::default();
                     self.s.hotkey_convert_word = d.hotkey_convert_word;
                     self.s.hotkey_convert_selection = d.hotkey_convert_selection;
                     self.s.hotkey_toggle_auto = d.hotkey_toggle_auto;
                     self.s.double_shift = d.double_shift;
                 }
-                ui.label(RichText::new(t("Ctrl+Pause works too (Windows calls it Break).")).small().weak());
             });
         }
     }
@@ -676,7 +711,7 @@ impl SettingsApp {
             t("Nothing is fixed or remembered while you type a password (also in browsers)"),
         );
         if p.row(ui, &[label, hint]) {
-            setting_row(ui, label, Some(hint), |ui| toggle(ui, &mut self.s.skip_passwords));
+            setting_row(ui, Icon::Lock, label, Some(hint), |ui| toggle(ui, &mut self.s.skip_passwords));
             ui.add_space(6.0);
         }
         let rules = self.s.app_rules();
@@ -688,69 +723,75 @@ impl SettingsApp {
         if !p.row(ui, &texts) {
             return;
         }
-        ui.label(label);
-        ui.label(RichText::new(hint).small().weak());
-        ui.add_space(2.0);
-        for r in AppRule::LISTED {
-            ui.label(RichText::new(format!("• {} — {}", rule_label(r), rule_hint(r))).small().weak());
-        }
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            let mut picked: Option<String> = None;
-            egui::ComboBox::from_id_salt("running").selected_text(t("Choose from open windows…")).width(230.0).show_ui(
-                ui,
-                |ui| {
-                    for e in &self.running {
-                        if self.s.app_rule(e) == AppRule::Normal && ui.selectable_label(false, e).clicked() {
-                            picked = Some(e.clone());
-                        }
-                    }
-                },
-            );
-            if ui.small_button("⟳").on_hover_text(t("Update window list")).clicked() {
-                self.running = sys::window_exes();
-            }
-            if let Some(name) = picked {
-                add_exe(&mut self.s, &name);
-            }
-            ui.label(RichText::new(t("or")).weak());
-            let r = ui
-                .add(egui::TextEdit::singleline(&mut self.new_exe).hint_text(t("e.g. code.exe")).desired_width(130.0));
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.button(t("Add")).clicked() || enter {
-                add_exe(&mut self.s, &self.new_exe);
-                self.new_exe.clear();
-            }
-        });
-        ui.add_space(4.0);
-        let shown: Vec<&(String, AppRule)> =
-            rules.iter().filter(|(n, _)| p.all || !p.filtering() || p.hit(n) || p.hit(label) || p.hit(hint)).collect();
         let mut changes: Vec<(String, AppRule)> = Vec::new();
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if shown.is_empty() {
-                ui.label(RichText::new(t("List is empty")).weak());
+        block(ui, Icon::Rules, label, &[hint], |ui| {
+            for r in AppRule::LISTED {
+                ui.horizontal_wrapped(|ui| {
+                    icons::show(ui, rule_icon(r), 15.0, accent(ui));
+                    ui.label(RichText::new(rule_label(r)).small());
+                    ui.label(RichText::new(rule_hint(r)).small().weak());
+                });
             }
-            egui::Grid::new("app_rules").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
-                for (name, rule) in shown {
-                    ui.label(name);
-                    let mut r = *rule;
-                    egui::ComboBox::from_id_salt(name.as_str()).selected_text(rule_label(r)).width(200.0).show_ui(
-                        ui,
-                        |ui| {
-                            for x in AppRule::LISTED {
-                                ui.selectable_value(&mut r, x, rule_label(x)).on_hover_text(rule_hint(x));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let mut picked: Option<String> = None;
+                egui::ComboBox::from_id_salt("running")
+                    .selected_text(t("Choose from open windows…"))
+                    .width(230.0)
+                    .show_ui(ui, |ui| {
+                        for e in &self.running {
+                            if self.s.app_rule(e) == AppRule::Normal && ui.selectable_label(false, e).clicked() {
+                                picked = Some(e.clone());
                             }
-                        },
-                    );
-                    if r != *rule {
-                        changes.push((name.clone(), r));
-                    }
-                    if ui.small_button("×").on_hover_text(t("Remove")).clicked() {
-                        changes.push((name.clone(), AppRule::Normal));
-                    }
-                    ui.end_row();
+                        }
+                    });
+                if ui.small_button("⟳").on_hover_text(t("Update window list")).clicked() {
+                    self.running = sys::window_exes();
                 }
+                if let Some(name) = picked {
+                    add_exe(&mut self.s, &name);
+                }
+                ui.label(RichText::new(t("or")).weak());
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.new_exe).hint_text(t("e.g. code.exe")).desired_width(130.0),
+                );
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button(t("Add")).clicked() || enter {
+                    add_exe(&mut self.s, &self.new_exe);
+                    self.new_exe.clear();
+                }
+            });
+            ui.add_space(4.0);
+            let shown: Vec<&(String, AppRule)> = rules
+                .iter()
+                .filter(|(n, _)| p.all || !p.filtering() || p.hit(n) || p.hit(label) || p.hit(hint))
+                .collect();
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if shown.is_empty() {
+                    ui.label(RichText::new(t("List is empty")).weak());
+                }
+                egui::Grid::new("app_rules").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for (name, rule) in shown {
+                        ui.label(name);
+                        let mut r = *rule;
+                        egui::ComboBox::from_id_salt(name.as_str()).selected_text(rule_label(r)).width(200.0).show_ui(
+                            ui,
+                            |ui| {
+                                for x in AppRule::LISTED {
+                                    ui.selectable_value(&mut r, x, rule_label(x)).on_hover_text(rule_hint(x));
+                                }
+                            },
+                        );
+                        if r != *rule {
+                            changes.push((name.clone(), r));
+                        }
+                        if ui.small_button("×").on_hover_text(t("Remove")).clicked() {
+                            changes.push((name.clone(), AppRule::Normal));
+                        }
+                        ui.end_row();
+                    }
+                });
             });
         });
         for (name, rule) in changes {
@@ -763,12 +804,13 @@ impl SettingsApp {
         let (label, hint) =
             (t("Learn from my fixes"), t("A word you fixed by hand with a hotkey is fixed automatically next time"));
         if p.row(ui, &[label, hint]) {
-            setting_row(ui, label, Some(hint), |ui| toggle(ui, &mut self.s.learn_manual));
+            setting_row(ui, Icon::Learn, label, Some(hint), |ui| toggle(ui, &mut self.s.learn_manual));
         }
         self.recent_fixes(ui, p);
         word_list(
             ui,
             p,
+            Icon::Ban,
             t("Never fix"),
             &[
                 t("These words are never fixed automatically. Write them the way you type them (e.g. «ctx» or «git»)."),
@@ -780,6 +822,7 @@ impl SettingsApp {
         word_list(
             ui,
             p,
+            Icon::Checks,
             t("Always fix"),
             &[
                 t("These words are always fixed. Write them the way you type them by mistake (e.g. «ghbdtn»)."),
@@ -798,32 +841,28 @@ impl SettingsApp {
         if !p.row(ui, &texts) {
             return;
         }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(label);
+        let mut never: Option<String> = None;
+        block(ui, Icon::History, label, &[hint], |ui| {
             if !self.recent.is_empty() && ui.small_button(t("Clear")).clicked() {
                 sys::clear_history();
                 self.recent.clear();
             }
-        });
-        ui.label(RichText::new(hint).small().weak());
-        ui.add_space(4.0);
-        let mut never: Option<String> = None;
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if self.recent.is_empty() {
-                ui.label(RichText::new(t("No fixes yet")).weak());
-            }
-            egui::Grid::new("recent").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                for f in &self.recent {
-                    ui.label(format!("{}  →  {}", f.before, f.after));
-                    if self.words.contains(&f.typed) {
-                        ui.label(RichText::new(t("✓ never fixed")).small().weak());
-                    } else if ui.small_button(t("Never fix")).clicked() {
-                        never = Some(f.typed.clone());
-                    }
-                    ui.end_row();
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if self.recent.is_empty() {
+                    ui.label(RichText::new(t("No fixes yet")).weak());
                 }
+                egui::Grid::new("recent").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                    for f in &self.recent {
+                        ui.label(format!("{}  →  {}", f.before, f.after));
+                        if self.words.contains(&f.typed) {
+                            ui.label(RichText::new(t("✓ never fixed")).small().weak());
+                        } else if ui.small_button(t("Never fix")).clicked() {
+                            never = Some(f.typed.clone());
+                        }
+                        ui.end_row();
+                    }
+                });
             });
         });
         if let Some(word) = never {
@@ -841,17 +880,28 @@ impl SettingsApp {
         let version = format!("OpenSwitch {}", env!("CARGO_PKG_VERSION"));
         let what = t("Free automatic keyboard layout switcher for Windows.");
         if p.row(ui, &[&version, what, t("License: GNU GPL v3.0 or later."), "github"]) {
-            ui.label(RichText::new(&version).strong());
-            ui.label(what);
-            ui.label(RichText::new(t("• Works offline; what you type never leaves the computer. Only the update check, if you turn it on, asks GitHub for the latest version number.")).weak());
-            ui.label(RichText::new(t("• Dictionaries: the wordfreq project (CC BY-SA 4.0).")).weak());
-            ui.label(RichText::new(t("License: GNU GPL v3.0 or later.")).weak());
-            ui.hyperlink_to(t("Source code on GitHub"), "https://github.com/DezFix/OpenSwitch");
+            block(ui, Icon::Info, &version, &[what], |ui| {
+                ui.label(RichText::new(t("• Works offline; what you type never leaves the computer. Only the update check, if you turn it on, asks GitHub for the latest version number.")).weak());
+                ui.label(RichText::new(t("• Dictionaries: the wordfreq project (CC BY-SA 4.0).")).weak());
+                ui.label(RichText::new(t("• Icons: Lucide (ISC license).")).weak());
+                ui.label(RichText::new(t("License: GNU GPL v3.0 or later.")).weak());
+                ui.hyperlink_to(t("Source code on GitHub"), "https://github.com/DezFix/OpenSwitch");
+            });
+        }
+
+        let (label, hint) =
+            (t("Thank the author"), t("OpenSwitch is free and has no ads. You can support it on Ko-fi"));
+        if p.row(ui, &[label, hint, "ko-fi", "donate", "support"]) {
+            setting_row(ui, Icon::Heart, label, Some(hint), |ui| {
+                if ui.button("Ko-fi").on_hover_text(KO_FI).clicked() {
+                    sys::open_url(KO_FI);
+                }
+            });
         }
 
         let (label, hint) = (t("First-run guide"), t("How to use OpenSwitch and which modules to turn on"));
         if p.row(ui, &[label, hint, "guide", "help"]) {
-            setting_row(ui, label, Some(hint), |ui| {
+            setting_row(ui, Icon::Help, label, Some(hint), |ui| {
                 if ui.button(t("Show")).clicked() {
                     sys::spawn_self(&["--setup"]);
                 }
@@ -860,7 +910,7 @@ impl SettingsApp {
 
         let (label, hint) = (t("Program files"), t("Settings, exception words and the log for bug reports"));
         if p.row(ui, &[label, hint, "log", "settings.ini"]) {
-            setting_row(ui, label, Some(hint), |ui| {
+            setting_row(ui, Icon::Folder, label, Some(hint), |ui| {
                 if ui.button(t("Log")).clicked() {
                     sys::open_path(&logging::log_dir());
                 }
@@ -875,7 +925,7 @@ impl SettingsApp {
             t("Once a day OpenSwitch asks GitHub for the number of the latest version. Nothing else is sent, and nothing is downloaded by itself."),
         );
         if p.row(ui, &[label, hint, "update", "github"]) {
-            setting_row(ui, label, Some(hint), |ui| {
+            setting_row(ui, Icon::Refresh, label, Some(hint), |ui| {
                 toggle(ui, &mut self.s.check_updates);
                 if self.update_job.is_some() {
                     ui.spinner();
@@ -911,7 +961,7 @@ impl SettingsApp {
         let (label, hint) =
             (t("Move to another computer"), t("Settings, exception words and learned words in one file"));
         if p.row(ui, &[label, hint, "export", "import", "backup"]) {
-            setting_row(ui, label, Some(hint), |ui| {
+            setting_row(ui, Icon::Package, label, Some(hint), |ui| {
                 if ui.button(t("Import…")).clicked() {
                     if let Some(path) = sys::file_dialog(false) {
                         self.status = Some(match sys::import_settings(&path) {
@@ -936,7 +986,7 @@ impl SettingsApp {
 
         let (label, hint) = (t("Reset settings"), t("Exception words are kept"));
         if p.row(ui, &[label, hint]) {
-            setting_row(ui, label, Some(hint), |ui| {
+            setting_row(ui, Icon::Reset, label, Some(hint), |ui| {
                 let armed = self.confirm_reset.is_some_and(|at| at.elapsed() < Duration::from_secs(4));
                 let text = if armed { t("Click again to reset") } else { t("Reset") };
                 let b = egui::Button::new(if armed { RichText::new(text).color(RED) } else { RichText::new(text) });
@@ -975,10 +1025,7 @@ impl SettingsApp {
         ui.add_space(10.0);
         for sec in Section::ALL {
             let shown = self.visible.contains(&sec);
-            let text = RichText::new(sec.title()).size(15.0);
-            let item = egui::Button::selectable(self.active == sec && shown, text)
-                .min_size(egui::vec2(ui.available_width(), 30.0));
-            let r = ui.add_enabled(shown, item);
+            let r = ui.add_enabled_ui(shown, |ui| nav_item(ui, sec, self.active == sec && shown)).inner;
             if r.clicked() {
                 self.active = sec;
                 self.jump = Some((sec, Instant::now()));
@@ -991,6 +1038,13 @@ impl SettingsApp {
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                icons::show(ui, Icon::Heart, 16.0, RED);
+                if ui.link(RichText::new(t("Thank the author")).small()).on_hover_text(KO_FI).clicked() {
+                    sys::open_url(KO_FI);
+                }
+            });
             if let Some((msg, ok, at)) = &self.status {
                 let ttl = if *ok { 3 } else { 10 };
                 if at.elapsed() < Duration::from_secs(ttl) {
@@ -1104,6 +1158,14 @@ impl eframe::App for SettingsApp {
             self.recent_read = Instant::now();
             self.recent = crate::history::read();
         }
+        if self.scroll_to_layouts > 0 {
+            // The first frames only measure the page.
+            self.scroll_to_layouts -= 1;
+            if self.scroll_to_layouts == 0 {
+                self.jump = Some((Section::Layout, Instant::now()));
+            }
+            ctx.request_repaint();
+        }
         self.poll_recording(&ctx);
         self.poll_admin(&ctx);
 
@@ -1126,57 +1188,241 @@ impl eframe::App for SettingsApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_recording();
+        if self.ask_layouts && self.s.layout_pair == LayoutPair::Unset {
+            // Closed without choosing: do not ask again.
+            sys::save_setting("layout_pair", "all");
+        }
     }
 }
 
 // ---------------------------------------------------------------- widgets
 
-/// A row: label (and a small hint under it) on the left, the control on the right.
+/// Colour of the icons.
+fn accent(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0x6C, 0xB2, 0xF7)
+    } else {
+        Color32::from_rgb(0x1F, 0x6F, 0xC4)
+    }
+}
+
+/// The frame every setting sits in.
+fn card(ui: &egui::Ui) -> egui::Frame {
+    let v = ui.visuals();
+    let fill = if v.dark_mode { Color32::from_gray(0x25) } else { Color32::WHITE };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(v.widgets.noninteractive.bg_stroke)
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(12, 9))
+}
+
+/// An icon on a tinted square.
+fn tile(ui: &mut egui::Ui, icon: Icon) {
+    let color = if ui.is_enabled() { accent(ui) } else { ui.visuals().weak_text_color() };
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(34.0), Sense::hover());
+    ui.painter().rect_filled(rect, 8.0, color.gamma_multiply(0.14));
+    icons::paint(ui.painter(), icon, rect.shrink(7.5), color);
+}
+
+/// The first sentence of a hint: the rest is shown when the mouse is over the setting.
+fn first_sentence(hint: &str) -> &str {
+    let end = hint
+        .match_indices(". ")
+        .map(|(i, _)| i)
+        .find(|&i| hint[..i].ends_with(|c: char| c.is_alphanumeric() || c == '»'));
+    end.map_or(hint, |i| &hint[..i])
+}
+
+/// Icon, label and hint of a setting (the left side of a card).
+fn caption(ui: &mut egui::Ui, icon: Icon, label: RichText, hint: Option<&str>) {
+    ui.horizontal_top(|ui| {
+        tile(ui, icon);
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            let Some(hint) = hint else {
+                ui.add_space(7.0);
+                ui.label(label);
+                return;
+            };
+            let short = first_sentence(hint);
+            let a = ui.label(label);
+            let b = ui.label(RichText::new(short).small().weak());
+            if short.len() < hint.len() {
+                b.on_hover_text(hint);
+                let mark =
+                    Rect::from_center_size(a.rect.right_center() + egui::vec2(12.0, 1.0), egui::Vec2::splat(13.0));
+                icons::paint(ui.painter(), Icon::Info, mark, ui.visuals().weak_text_color());
+                ui.interact(mark.expand(3.0), a.id.with("more"), Sense::hover()).on_hover_text(hint);
+                a.on_hover_text(hint);
+            }
+        });
+    });
+}
+
+/// A setting: icon, label (and a small hint under it) on the left, the control on the right.
 pub(crate) fn setting_row<R>(
     ui: &mut egui::Ui,
+    icon: Icon,
     label: &str,
     hint: Option<&str>,
     control: impl FnOnce(&mut egui::Ui) -> R,
 ) {
-    ui.add_space(4.0);
-    let height = if hint.is_some() { 38.0 } else { 26.0 };
-    egui::Sides::new().height(height).shrink_left().wrap().show(
-        ui,
-        |ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(label);
-                if let Some(h) = hint {
-                    ui.label(RichText::new(h).small().weak());
-                }
-            });
-        },
-        control,
-    );
-    ui.add_space(4.0);
-    let y = ui.cursor().top();
-    let x = ui.max_rect().x_range();
-    ui.painter().hline(x, y, ui.visuals().widgets.noninteractive.bg_stroke);
+    card(ui).show(ui, |ui| {
+        egui::Sides::new().height(34.0).shrink_left().wrap().show(
+            ui,
+            |ui| caption(ui, icon, RichText::new(label), hint),
+            control,
+        );
+    });
 }
 
-/// The on/off row of a module: bigger, with a description under it.
-pub(crate) fn module_row(ui: &mut egui::Ui, label: &str, hint: &str, on: &mut bool) {
-    ui.add_space(4.0);
-    egui::Sides::new().height(44.0).shrink_left().wrap().show(
-        ui,
-        |ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new(label).strong().size(15.5));
-                ui.label(RichText::new(hint).small().weak());
+/// A setting that needs the whole width: the caption, then `body` under it.
+pub(crate) fn block(ui: &mut egui::Ui, icon: Icon, label: &str, hints: &[&str], body: impl FnOnce(&mut egui::Ui)) {
+    card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        caption(ui, icon, RichText::new(label), hints.first().copied());
+        for h in hints.iter().skip(1) {
+            ui.label(RichText::new(*h).small().weak());
+        }
+        ui.add_space(4.0);
+        body(ui);
+    });
+}
+
+/// The on/off row of a module: bigger, with an example of what it fixes.
+pub(crate) fn module_row(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    hint: &str,
+    example: Option<(&str, &str)>,
+    on: &mut bool,
+) {
+    card(ui).show(ui, |ui| {
+        egui::Sides::new().height(40.0).shrink_left().wrap().show(
+            ui,
+            |ui| caption(ui, icon, RichText::new(label).strong().size(15.5), Some(hint)),
+            |ui| toggle(ui, on),
+        );
+        if let Some((before, after)) = example {
+            ui.horizontal(|ui| {
+                ui.add_space(46.0);
+                ui.label(RichText::new(before).strikethrough().color(RED));
+                icons::show(ui, Icon::ArrowRight, 14.0, ui.visuals().weak_text_color());
+                ui.label(RichText::new(after).strong().color(GREEN));
             });
-        },
-        |ui| toggle(ui, on),
-    );
-    ui.add_space(6.0);
-    let y = ui.cursor().top();
-    let x = ui.max_rect().x_range();
-    ui.painter().hline(x, y, ui.visuals().widgets.noninteractive.bg_stroke);
+        }
+    });
+}
+
+/// An item of the menu on the left.
+fn nav_item(ui: &mut egui::Ui, sec: Section, active: bool) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::click());
+    let enabled = ui.is_enabled();
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, sec.title()));
+    let v = ui.visuals();
+    if active || r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect, 8.0, accent(ui).gamma_multiply(if active { 0.18 } else { 0.08 }));
+    }
+    let (icon, text) = match (enabled, active) {
+        (false, _) => (v.weak_text_color(), v.weak_text_color()),
+        (true, true) => (accent(ui), v.strong_text_color()),
+        (true, false) => (v.text_color(), v.text_color()),
+    };
+    let square = Rect::from_center_size(rect.left_center() + egui::vec2(19.0, 0.0), egui::Vec2::splat(18.0));
+    icons::paint(ui.painter(), sec.icon(), square, icon);
+    let at = rect.left_center() + egui::vec2(37.0, 0.0);
+    ui.painter().text(at, egui::Align2::LEFT_CENTER, sec.title(), egui::FontId::proportional(15.0), text);
+    r
+}
+
+fn pair_hint() -> &'static str {
+    t("Only the two chosen layouts are used. If Windows turns on another one, OpenSwitch goes back to the pair. To type in another layout for a while, turn automatic fixes off with a click on the tray icon.")
+}
+
+/// What is picked in the two lists while the pair is not chosen yet.
+pub(crate) type PairPick = [Option<&'static str>; 2];
+
+/// Choose two of the installed layouts, or all of them.
+pub(crate) fn pair_block(ui: &mut egui::Ui, s: &mut Settings, codes: &[&'static str], pick: &mut PairPick) {
+    let label = t("Switch between");
+    if codes.len() < 2 {
+        block(ui, Icon::Swap, label, &[], |ui| {
+            ui.colored_label(
+                RED,
+                t("Windows has fewer than two layouts OpenSwitch knows (English, Russian, Ukrainian, Belarusian). Add one in Windows settings → Time and language → Language."),
+            );
+        });
+        return;
+    }
+    if codes.len() == 2 {
+        block(ui, Icon::Swap, label, &[], |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(layout_name(codes[0])).strong());
+                icons::show(ui, Icon::Swap, 16.0, accent(ui));
+                ui.label(RichText::new(layout_name(codes[1])).strong());
+            });
+        });
+        return;
+    }
+    let installed = |c: &str| codes.iter().copied().find(|x| *x == c);
+    if let LayoutPair::Only(a, b) = &s.layout_pair {
+        *pick = [installed(a), installed(b)];
+    } else {
+        *pick = pick.map(|c| c.and_then(installed));
+        if *pick == [None, None] {
+            pick[0] = installed("EN");
+        }
+    }
+    let before = *pick;
+    let mut all = s.layout_pair == LayoutPair::All;
+    let hint = if all {
+        t("Turn a layout off and words are never switched to it automatically (Pause still can).")
+    } else {
+        pair_hint()
+    };
+    block(ui, Icon::Swap, label, &[hint], |ui| {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut all, false, t("Two layouts"));
+            ui.selectable_value(&mut all, true, t("All layouts"));
+        });
+        if all {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (i, chosen) in pick.iter_mut().enumerate() {
+                if i == 1 {
+                    icons::show(ui, Icon::Swap, 18.0, accent(ui));
+                }
+                let text = chosen.map_or_else(|| t("Choose…").to_string(), layout_name);
+                egui::ComboBox::from_id_salt(("pair", i)).selected_text(text).width(170.0).show_ui(ui, |ui| {
+                    for &c in codes {
+                        ui.selectable_value(chosen, Some(c), layout_name(c));
+                    }
+                });
+            }
+        });
+        if pick[0].is_some() && pick[0] == pick[1] {
+            // The same layout in both lists: the other one takes the old value.
+            let changed = usize::from(before[1] != pick[1]);
+            pick[1 - changed] = before[changed];
+        }
+        if let [Some(_), Some(_)] = pick {
+            let rest: Vec<String> =
+                codes.iter().filter(|c| !pick.contains(&Some(**c))).map(|c| layout_name(c)).collect();
+            ui.label(RichText::new(i18n::f("Not used: {}", &[&rest.join(", ")])).small().weak());
+        } else {
+            ui.colored_label(accent(ui), t("Choose the two layouts you type in. Until then all of them are used."));
+        }
+    });
+    s.layout_pair = match (all, *pick) {
+        (true, _) => LayoutPair::All,
+        (false, [Some(a), Some(b)]) => LayoutPair::Only(a.into(), b.into()),
+        (false, _) => LayoutPair::Unset,
+    };
 }
 
 fn theme_label(theme: &str) -> String {
@@ -1208,7 +1454,7 @@ pub(crate) fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         let how_on = ui.ctx().animate_bool_responsive(r.id, *on);
         let v = ui.style().interact_selectable(&r, *on);
         let radius = rect.height() / 2.0;
-        let fill = if *on { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.inactive.bg_fill };
+        let fill = if *on { Color32::from_rgb(0x2A, 0x7D, 0xD1) } else { ui.visuals().widgets.inactive.bg_fill };
         ui.painter().rect(rect, radius, fill, v.bg_stroke, egui::StrokeKind::Inside);
         let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
         let knob = if *on { Color32::WHITE } else { v.fg_stroke.color };
@@ -1221,6 +1467,7 @@ pub(crate) fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 fn word_list(
     ui: &mut egui::Ui,
     p: &mut Page,
+    icon: Icon,
     label: &str,
     hints: &[&str],
     words: &mut Vec<String>,
@@ -1232,30 +1479,26 @@ fn word_list(
     if !p.row(ui, &texts) {
         return;
     }
-    ui.add_space(8.0);
-    ui.label(label);
-    for h in hints {
-        ui.label(RichText::new(*h).small().weak());
-    }
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(new_word).hint_text(t("new word")).desired_width(180.0));
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if ui.button(t("Add")).clicked() || enter {
-            let wd = new_word.trim().to_lowercase();
-            if !wd.is_empty() && !words.contains(&wd) {
-                words.push(wd);
-                words.sort();
+    let filter = |w: &String| p.all || !p.filtering() || p.hit(label) || hints.iter().any(|h| p.hit(h)) || p.hit(w);
+    block(ui, icon, label, hints, |ui| {
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(new_word).hint_text(t("new word")).desired_width(180.0));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.button(t("Add")).clicked() || enter {
+                let wd = new_word.trim().to_lowercase();
+                if !wd.is_empty() && !words.contains(&wd) {
+                    words.push(wd);
+                    words.sort();
+                }
+                new_word.clear();
             }
-            new_word.clear();
+        });
+        ui.add_space(4.0);
+        let shown: Vec<&String> = words.iter().filter(|w| filter(w)).collect();
+        if let Some(remove) = removable_list(ui, &shown, t("No words yet")) {
+            words.retain(|w| *w != remove);
         }
     });
-    ui.add_space(4.0);
-    let general = p.all || !p.filtering() || p.hit(label) || hints.iter().any(|h| p.hit(h));
-    let shown: Vec<&String> = words.iter().filter(|w| general || p.hit(w)).collect();
-    if let Some(remove) = removable_list(ui, &shown, t("No words yet")) {
-        words.retain(|w| *w != remove);
-    }
 }
 
 /// Items as compact chips with a remove cross, wrapped over lines (no inner scrolling: the
@@ -1345,6 +1588,16 @@ fn rule_label(r: AppRule) -> &'static str {
     }
 }
 
+fn rule_icon(r: AppRule) -> Icon {
+    match r {
+        AppRule::Normal => Icon::Zap,
+        AppRule::Manual => Icon::Command,
+        AppRule::English => Icon::Languages,
+        AppRule::Remember => Icon::History,
+        AppRule::Off => Icon::Ban,
+    }
+}
+
 fn rule_hint(r: AppRule) -> &'static str {
     match r {
         AppRule::Normal => "",
@@ -1381,7 +1634,8 @@ pub(crate) fn setup_fonts(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
-    ctx.global_style_mut(|s| {
+    // Both themes: `global_style_mut` changes only the one in use.
+    ctx.all_styles_mut(|s| {
         use egui::{FontId, TextStyle};
         s.text_styles.insert(TextStyle::Body, FontId::proportional(14.5));
         s.text_styles.insert(TextStyle::Button, FontId::proportional(14.5));

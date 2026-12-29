@@ -302,6 +302,12 @@ impl Layouts {
         best
     }
 
+    /// Where to go from a layout that does not take part (Ukrainian with the pair EN + RU):
+    /// the most recently used layout of the same script, else the most recently used one.
+    pub fn home_for(&self, latin: bool) -> Option<Lang> {
+        self.preferred(self.all().filter(|&l| self.is_latin(l) == latin)).or_else(|| self.preferred(self.all()))
+    }
+
     /// Is this virtual key part of a "word": a letter in one of the layouts, or one of the
     /// punctuation keys that are letters in ЙЦУКЕН (`[ ] ; ' , . \``) or word punctuation (`-`)?
     pub fn is_word_key(&self, vk: u8) -> bool {
@@ -483,5 +489,18 @@ mod tests {
         let keys = l.keys_for_text("їжак", Lang::Ru).unwrap();
         assert_eq!(l.render(&keys, Lang::En), "];fr");
         assert_eq!(guess_text_lang("Їжак і ґанок"), Lang::Ru);
+    }
+
+    #[test]
+    fn home_of_a_layout_outside_the_pair() {
+        let mut l = Layouts::default(); // EN + RU
+        l.touch(Lang::En, 5);
+        assert_eq!(l.home_for(false), Some(Lang::Ru)); // Ukrainian -> Russian, even right after English
+        assert_eq!(l.home_for(true), Some(Lang::En));
+        let mut cyr = en_ru_ua();
+        cyr.list.remove(0); // RU + UA
+        cyr.recency = vec![1, 2];
+        assert_eq!(cyr.home_for(true), Some(Lang(1)));
+        assert_eq!(Layouts::new(vec![]).home_for(true), None);
     }
 }

@@ -72,8 +72,8 @@ pub(super) fn init_layouts() {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    let disabled = with_app(|a| a.engine.settings.disabled_layouts.clone()).unwrap_or_default();
-    let (mut layouts, hkls) = sys::build_layouts(&installed, &disabled);
+    let settings = with_app(|a| a.engine.settings.clone()).unwrap_or_default();
+    let (mut layouts, hkls) = sys::build_layouts(&installed, &settings);
     for (l, h) in layouts.list.iter().zip(&hkls) {
         log::info!(
             "layout {} ({:#010x}): {:?}, {} letter keys{}",
@@ -94,11 +94,69 @@ pub(super) fn init_layouts() {
                 layouts.recency[i] = a.engine.detector.layouts.recency.get(j).copied().unwrap_or(0);
             }
         }
+        if a.hkl != hkls {
+            // These hold positions in the old list.
+            a.remembered.clear();
+            a.pending = None;
+        }
+        a.outside_seen = None;
         a.engine.detector.layouts = layouts;
         a.hkl = hkls;
         a.unknown_hkl = null_mut();
         a.engine.reset();
     });
+}
+
+/// With a pair chosen, bring a window that ended up in another known layout (Alt+Shift,
+/// Win+Space or Windows itself) back to the pair. Layouts OpenSwitch does not know, like
+/// German, are left alone. Runs on the message loop, never inside the keyboard hook.
+pub(super) fn return_to_pair() {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_null() {
+        return;
+    }
+    let hkl = sys::current_hkl(fg);
+    let home = with_app(|a| {
+        if lang_of(&a.hkl, hkl).is_some() {
+            a.outside_seen = None;
+            return None;
+        }
+        let language = sys::language_of_hkl(hkl)?;
+        let now = unsafe { GetTickCount64() };
+        let s = &a.engine.settings;
+        let busy = !s.enabled
+            || !s.module_layout
+            || fg == a.hwnd
+            || fg != a.last_fg
+            || !a.fg_known
+            || a.fg_rule == AppRule::Off
+            || (s.skip_passwords && (a.password == Password::Yes || matches!(a.password, Password::Checking(_, until) if now < until)))
+            || now < a.suspended_until
+            || a.pending.is_some()
+            || a.fg_exe.as_ref().is_some_and(|e| a.unreliable_apps.contains(e))
+            // The user is still going through the layouts with Win+Space or Alt+Shift.
+            || [VK_LWIN, VK_RWIN, VK_MENU, VK_CONTROL, VK_SHIFT].into_iter().any(is_down);
+        let tried = a.outside_seen.is_some_and(|(w, h, at)| (w, h) == (fg, hkl) && now < at + RETURN_RETRY_MS);
+        if busy || tried || !outside_pair(a, hkl) {
+            return None;
+        }
+        a.outside_seen = Some((fg, hkl, now));
+        a.engine.detector.layouts.home_for(language.is_latin())
+    })
+    .flatten();
+    if let Some(lang) = home {
+        log::info!("{} is outside the chosen pair, back to {lang:?}", sys::layout_code(hkl));
+        switch_layout(lang);
+    }
+}
+
+/// Is `hkl` a layout we know that was left out by the chosen pair?
+pub(super) fn outside_pair(a: &App, hkl: HKL) -> bool {
+    let codes: Vec<&str> = a.engine.detector.layouts.list.iter().map(|l| l.code.as_str()).collect();
+    let code = sys::layout_code(hkl);
+    a.engine.settings.layout_pair.in_force(&codes).is_some()
+        && sys::language_of_hkl(hkl).is_some()
+        && !codes.contains(&code)
 }
 
 pub(super) fn verify_layout(hwnd: HWND) {

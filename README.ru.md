@@ -85,4 +85,4 @@ OpenSwitch бесплатный и без рекламы. Если он вам �
 
 ## Лицензия
 
-[GPL-3.0 или новее](LICENSE). Частотные словари: [wordfreq](https://github.com/rspeer/wordfreq) (CC BY-SA 4.0). Лицензии словарей орфографии: [LEXICON-LICENSES.txt](data/LEXICON-LICENSES.txt).
+[GPL-3.0 или новее](LICENSE). Частотные словари: [wordfreq](https://github.com/rspeer/wordfreq) (CC BY-SA 4.0). Лицензии словарей орфографии: [LEXICON-LICENSES.txt](data/LEXICON-LICENSES.txt). Иконки: [Lucide](https://lucide.dev) ([ISC](assets/icons/LUCIDE-LICENSE.txt)).

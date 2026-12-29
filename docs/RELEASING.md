@@ -22,7 +22,7 @@ The `release` job in `.github/workflows/ci.yml` builds from this tag and puts th
 | File | What it is |
 |---|---|
 | `openswitch.exe` | The program itself |
-| `OpenSwitch-vX.Y.Z-windows-x64.zip` | Portable archive (exe, LICENSE, README in both languages, LEXICON-LICENSES) |
+| `OpenSwitch-vX.Y.Z-windows-x64.zip` | Portable archive (exe, LICENSE, README in both languages, LEXICON-LICENSES, LUCIDE-LICENSE) |
 | `OpenSwitch-X.Y.Z-setup.exe` | Installer (Inno Setup, `installer/openswitch.iss`) |
 | `SHA256SUMS.txt` | Checksums of the three files above |
 | `winget-manifests.zip` | Manifests for winget, see below |

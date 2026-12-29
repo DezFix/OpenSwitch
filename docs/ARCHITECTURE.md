@@ -43,6 +43,7 @@ src/lexicon.rs    full word form dictionaries (data/*.fst)
 src/personal.rs   Learn my words
 src/engine.rs     typing logic: word buffer, modules, hotkeys (no Windows code)
 src/config.rs     settings.ini and hotkey parsing
+src/icons.rs      settings window icons, drawn from the SVG files in assets/icons
 src/i18n.rs       interface translations: English, Russian, Ukrainian
 src/win/          tray application
   mod.rs          window, message loop, startup

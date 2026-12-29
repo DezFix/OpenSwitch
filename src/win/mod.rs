@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use openswitch::config::AppRule;
+use openswitch::config::{AppRule, LayoutPair};
 use openswitch::detect::Detector;
 use openswitch::engine::{Action, Engine, Fix};
 use openswitch::i18n::{self, t};
@@ -76,6 +76,8 @@ const WATCH_MS: u32 = 2000;
 /// How long one WM_SUSPEND request lasts (the settings window repeats it while recording).
 const SUSPEND_MS: u64 = 3000;
 const VERIFY_MS: u32 = 300;
+/// How soon to try again to bring a window back to the chosen pair of layouts.
+const RETURN_RETRY_MS: u64 = 3000;
 /// A hook call slower than this is logged (Windows' own limit is around 300-1000 ms).
 const SLOW_HOOK_MS: u128 = 30;
 /// How long automatic fixes wait for the password check of a newly focused field.
@@ -130,6 +132,8 @@ struct App {
     hkl: Vec<HKL>,
     /// A supported layout we have not read yet (installed while running): rebuild once.
     unknown_hkl: HKL,
+    /// The last window and layout outside the chosen pair we tried to bring back, and when.
+    outside_seen: Option<(HWND, HKL, u64)>,
     icon: HICON,
     taskbar_created: u32,
     pending: Option<Pending>,
@@ -272,6 +276,7 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             match wparam {
                 TIMER_ICON => {
                     with_app(|app| update_tray(app, false, false));
+                    return_to_pair();
                 }
                 TIMER_VERIFY => verify_layout(hwnd),
                 TIMER_WATCH => {
@@ -441,6 +446,7 @@ pub fn run() {
                 icon_state: None,
                 hkl: Vec::new(),
                 unknown_hkl: null_mut(),
+                outside_seen: None,
                 icon: null_mut(),
                 taskbar_created,
                 pending: None,
@@ -499,6 +505,11 @@ pub fn run() {
         if !with_app(|a| a.engine.settings.setup_done).unwrap_or(true) {
             // First run: show the guide (it marks itself done when closed).
             sys::spawn_self(&["--setup"]);
+        } else if with_app(|a| a.engine.settings.layout_pair == LayoutPair::Unset).unwrap_or(false)
+            && sys::layout_codes().len() > 2
+        {
+            // Asked once: closing the window without choosing means "all".
+            sys::spawn_self(&["--settings", crate::ui::CHOOSE_LAYOUTS]);
         }
         if !warnings.is_empty() {
             log::warn!("settings.ini: {}", warnings.join("; "));

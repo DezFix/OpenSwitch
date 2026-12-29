@@ -6,6 +6,19 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-29
+
+### Added
+- **A pair of layouts.** With three or more layouts in Windows you choose the two to switch between. The third one takes no part in automatic fixes, Pause or double Shift, and if Windows turns it on, OpenSwitch goes back to the pair. After the update the settings window asks for the pair once; "All layouts" keeps the old behaviour.
+- **Thank the author:** a link to [Ko-fi](https://ko-fi.com/dezfix) in the settings window.
+
+### Changed
+- The settings window has icons ([Lucide](https://lucide.dev)), a card for every option, examples of fixes and short hints. The full hint is shown when the mouse is over it.
+
+### Fixed
+- The text of the settings window is no longer too small in the light theme.
+- A word learned for a layout that is not used now is not moved to another layout where it makes no sense.
+
 ## [1.0.2] - 2026-12-22
 
 ### Fixed

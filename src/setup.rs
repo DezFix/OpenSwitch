@@ -7,11 +7,12 @@
 use std::time::Duration;
 
 use eframe::egui::{self, RichText};
-use openswitch::config::Settings;
+use openswitch::config::{LayoutPair, Settings};
 use openswitch::i18n::{self, t};
 
+use crate::icons::Icon;
 use crate::sys;
-use crate::ui::{app_icon, layout_name, module_row, setting_row, setup_fonts, toggle, RED};
+use crate::ui::{app_icon, module_row, pair_block, setting_row, setup_fonts, toggle, PairPick, RED};
 
 const STEPS: usize = 5;
 
@@ -22,6 +23,7 @@ struct SetupApp {
     step: usize,
     test_text: String,
     layout_codes: Vec<&'static str>,
+    pair_pick: PairPick,
     done: bool,
 }
 
@@ -35,6 +37,7 @@ impl SetupApp {
             step: 0,
             test_text: String::new(),
             layout_codes: sys::layout_codes(),
+            pair_pick: PairPick::default(),
             done: false,
         }
     }
@@ -57,6 +60,9 @@ impl SetupApp {
         if !self.done {
             self.done = true;
             self.s.setup_done = true;
+            if self.s.layout_pair == LayoutPair::Unset && self.layout_codes.len() > 2 {
+                self.s.layout_pair = LayoutPair::All; // not chosen: do not ask again
+            }
             self.save();
         }
     }
@@ -92,20 +98,26 @@ impl SetupApp {
         ui.add_space(8.0);
         module_row(
             ui,
+            Icon::Keyboard,
             t("Module «Layout»"),
             t("Fixes words typed in the wrong layout and switches the layout. Hotkeys and double Shift belong to it too."),
+            Some(("ghbdtn", "привет")),
             &mut self.s.module_layout,
         );
         module_row(
             ui,
+            Icon::Type,
             t("Module «Text»"),
             t("Small fixes by simple rules: capital letters, an accidental CapsLock, a space before a mark."),
+            Some(("привет , как", "привет, как")),
             &mut self.s.module_text,
         );
         module_row(
             ui,
+            Icon::SpellCheck,
             t("Module «Spelling»"),
             t("Fixes typos and common mistakes with built-in dictionaries of every word form: «првиет» becomes «привет», «вообщем» becomes «в общем». Words of the dictionary, names and slang are left alone; only when it is at least 85 % sure."),
+            Some(("првиет", "привет")),
             &mut self.s.module_spelling,
         );
     }
@@ -136,17 +148,8 @@ impl SetupApp {
 
     fn try_it(&mut self, ui: &mut egui::Ui) {
         Self::title(ui, t("Try it"));
-        if self.layout_codes.len() < 2 {
-            ui.colored_label(
-                RED,
-                t("Windows has fewer than two layouts OpenSwitch knows (English, Russian, Ukrainian, Belarusian). Add one in Windows settings → Time and language → Language."),
-            );
-            ui.add_space(6.0);
-        } else {
-            let names: Vec<String> = self.layout_codes.iter().map(|c| layout_name(c)).collect();
-            ui.label(i18n::f("Your layouts: {}", &[&names.join(", ")]));
-            ui.add_space(6.0);
-        }
+        pair_block(ui, &mut self.s, &self.layout_codes, &mut self.pair_pick);
+        ui.add_space(6.0);
         ui.label(t("Type «ghbdtn» and a space, it should become «привет»"));
         ui.add(egui::TextEdit::multiline(&mut self.test_text).desired_rows(3).desired_width(f32::INFINITY));
         if sys::tray_window().is_null() {
@@ -157,12 +160,12 @@ impl SetupApp {
             }
         }
         ui.add_space(10.0);
-        setting_row(ui, t("Check for new versions"), Some(t("Once a day OpenSwitch asks GitHub for the number of the latest version. Nothing else is sent, and nothing is downloaded by itself.")), |ui| {
+        setting_row(ui, Icon::Refresh, t("Check for new versions"), Some(t("Once a day OpenSwitch asks GitHub for the number of the latest version. Nothing else is sent, and nothing is downloaded by itself.")), |ui| {
             toggle(ui, &mut self.s.check_updates)
         });
         // With "run as administrator" the task starts it; a Run key would start a second copy.
         if !self.s.run_as_admin {
-            setting_row(ui, t("Start OpenSwitch with Windows"), None, |ui| {
+            setting_row(ui, Icon::Power, t("Start OpenSwitch with Windows"), None, |ui| {
                 if toggle(ui, &mut self.autostart).changed() {
                     sys::set_startup(self.autostart);
                 }

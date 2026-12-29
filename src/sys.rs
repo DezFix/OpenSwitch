@@ -327,9 +327,12 @@ pub fn file_dialog(save: bool) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&buf[..n])))
 }
 
-/// Open a web page in the default browser (only our own GitHub pages are passed here).
+/// Where to thank the author.
+pub const KO_FI: &str = "https://ko-fi.com/dezfix";
+
+/// Open a web page in the default browser: only our own GitHub pages and Ko-fi.
 pub fn open_url(url: &str) {
-    if url.starts_with("https://github.com/DezFix/OpenSwitch/") {
+    if url == KO_FI || url.starts_with("https://github.com/DezFix/OpenSwitch/") {
         open_path(Path::new(url));
     }
 }
@@ -544,12 +547,17 @@ pub fn language_of_hkl(hkl: HKL) -> Option<Language> {
 
 /// The layouts that take part in switching, in Windows' order, with their handles.
 /// A Ukrainian layout also counts as Russian when there is no Russian layout, so Russian
-/// typed in it is not "fixed". Layouts in `disabled` (codes) are never switched to.
-pub fn build_layouts(installed: &[HKL], disabled: &std::collections::HashSet<String>) -> (Layouts, Vec<HKL>) {
-    let has_ru = installed.iter().any(|h| layout_code(*h) == "RU");
+/// typed in it is not "fixed". With a pair chosen in the settings only its two layouts are
+/// here; layouts in `disabled_layouts` are never switched to automatically.
+pub fn build_layouts(installed: &[HKL], s: &Settings) -> (Layouts, Vec<HKL>) {
+    let codes: Vec<&str> = installed.iter().map(|h| layout_code(*h)).collect();
+    let pair = s.layout_pair.in_force(&codes);
+    let mut active = installed.to_vec();
+    active.retain(|h| pair.is_none_or(|(a, b)| [a, b].contains(&layout_code(*h))));
+    let has_ru = active.iter().any(|h| layout_code(*h) == "RU");
     let mut list = Vec::new();
     let mut hkls = Vec::new();
-    for &hkl in installed {
+    for &hkl in &active {
         let Some(lang) = language_of_hkl(hkl) else { continue };
         let mut languages = vec![lang];
         if lang == Language::Uk && !has_ru {
@@ -557,7 +565,7 @@ pub fn build_layouts(installed: &[HKL], disabled: &std::collections::HashSet<Str
         }
         let code = layout_code(hkl);
         let mut layout = Layout::new(read_keymap(hkl, lang), languages, code);
-        layout.target = !disabled.contains(code);
+        layout.target = pair.is_some() || !s.disabled_layouts.contains(code);
         list.push(layout);
         hkls.push(hkl);
     }
@@ -824,6 +832,8 @@ mod layout_tests {
     #[test]
     #[ignore]
     fn installed_languages() {
+        let pair = Settings::parse("layout_pair = EN, RU").0;
+        println!("pair EN, RU: {:x?}", build_layouts(&installed_layouts(), &pair).1);
         let (layouts, hkls) = build_layouts(&installed_layouts(), &Default::default());
         for (l, h) in layouts.list.iter().zip(hkls) {
             println!("{:#010x} {} {:?}", h as usize, l.code, l.languages);

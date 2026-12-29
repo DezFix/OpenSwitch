@@ -309,7 +309,10 @@ impl Detector {
         if let Some(code) = learned {
             let by_code = self.layouts.all().find(|&l| l != cur && code.as_deref() == Some(self.layouts.code(l)));
             let to = by_code.map(|l| self.recent_same_text(keys, cur, l));
-            let to = to.or_else(|| self.ranked_alternatives(keys, cur).first().copied());
+            // Learned for a layout that takes no part now (UA with the pair EN + RU): only when
+            // the word makes sense in another one.
+            let makes_sense = |l: &Lang| code.is_none() || self.known_in(&self.layouts.render(keys, *l), *l).0;
+            let to = to.or_else(|| self.ranked_alternatives(keys, cur).first().copied().filter(makes_sense));
             if let Some(to) = to.filter(|&l| self.learnable(keys, cur, l)) {
                 let mut v = Verdict::keep(cur, raw_cur, "learned from a manual fix");
                 v.switch = true;
@@ -812,6 +815,18 @@ mod tests {
         assert_eq!(check(&d, "nd", Lang::En), Some(Lang::Ru));
         d.layouts.touch(Lang(2), 2);
         assert_eq!(check(&d, "nd", Lang::En), Some(Lang(2)));
+    }
+
+    #[test]
+    fn rules_for_a_layout_outside_the_pair() {
+        let mut d = Detector::new(); // EN + RU
+        for w in ["ghbdsn", "ghbdtn"] {
+            d.always_switch.insert(w.into(), Some("UA".into()));
+        }
+        let check = |w: &str| d.check(&d.layouts.keys_for_text(w, Lang::En).unwrap(), Lang::En);
+        assert_ne!(check("ghbdsn").reason, "learned from a manual fix"); // «привіт» is not «привыт»
+        assert_eq!(check("ghbdtn").to, Lang::Ru);
+        assert!(check("ghbdtn").switch);
     }
 
     #[test]

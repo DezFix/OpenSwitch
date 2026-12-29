@@ -192,7 +192,8 @@ pub(super) fn handle_key(vk: u8, down: bool) -> bool {
         }
         let hkl = sys::current_hkl(fg);
         let layout = lang_of(&app.hkl, hkl);
-        if layout.is_none() && hkl != app.unknown_hkl && sys::language_of_hkl(hkl).is_some() {
+        if layout.is_none() && hkl != app.unknown_hkl && sys::language_of_hkl(hkl).is_some() && !outside_pair(app, hkl)
+        {
             // A layout added while we run: read the layouts again on the message loop.
             app.unknown_hkl = hkl;
             unsafe { PostMessageW(app.hwnd, WM_LAYOUT_SEEN, hkl as usize, 0) };
